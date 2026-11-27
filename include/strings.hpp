@@ -165,7 +165,7 @@ private:
 	std::vector<float> phi_contact;   // mode shapes at the contact point
 	std::vector<float> phi_listen;    // mode shapes at the listening point
  
-}
+};
 
 // ---- Exciters ---------------------------------------------------------------------
 
@@ -192,4 +192,4 @@ inline std::vector<float> render(PlayString& str, std::size_t N) {
 	return out;
 }
 
-} 
+}

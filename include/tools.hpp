@@ -1,5 +1,4 @@
 #pragma once
-#pragma once
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -50,29 +49,30 @@
 	NOTE: 3/4 and 1/2 are choices not deep constants but ensures speed.
 	*/
 
-template<class F>
-float brent(F f, float x0, float x1, float TOL, std::size_t N) {
-	const float eps = std::numeric_limits<float>::epsilon();
+// T is float or double, deduced from x0 and x1
+template<class F, class T>
+T brent(F f, T x0, T x1, T TOL, std::size_t N) {
+	const T eps = std::numeric_limits<T>::epsilon();
 	
-	float fx0 = f(x0), fx1 = f(x1);
+	T fx0 = f(x0), fx1 = f(x1);
 	if (fx0 == 0.0) return x0;
 	if (fx1 == 0.0) return x1;
 	if (fx0*fx1 > 0) throw std::invalid_argument("Brent Method: fx0 and fx1 must have opposite signs");
-	float best = x1, fbest = fx1, other = x0, fother = fx0;
+	T best = x1, fbest = fx1, other = x0, fother = fx0;
 	if (std::abs(fx0) < std::abs(fx1)) { best = x0, fbest = fx0, other = x1, fother = fx1;}
 	
-	float prev = other, fprev = fother;
+	T prev = other, fprev = fother;
 
 
 	//Iteration checking
-	float d = other -best; //last step
-	float e = d; //step before last
+	T d = other -best; //last step
+	T e = d; //step before last
 	for (std::size_t iter = 0; iter < N; ++iter) {
-		const float step = 0.5 * (other - best);
-		const float delta = 2.0 * eps * std::abs(best) + 0.5 * TOL;
+		const T step = 0.5 * (other - best);
+		const T delta = 2.0 * eps * std::abs(best) + 0.5 * TOL;
 		//step 1
 		if (fbest == 0.0 || std::abs(best - other) <= TOL + 4.0 * eps * std::abs(best)) return best;
-		float candidate;
+		T candidate;
 		if (std::abs(e) >= delta && std::abs(fprev) > std::abs(fbest)) {	// rule 1: interpolate only if the last step helped
 			if (other == prev) {		// secant: b* = (af(b)-bf(a))/(f(b)-f(a))
 				candidate = (prev * fbest - best * fprev) / (fbest - fprev);
@@ -87,7 +87,7 @@ float brent(F f, float x0, float x1, float TOL, std::size_t N) {
 				          + best  * (fprev * fother) / ((fbest  - fprev) * (fbest  - fother))
 				          + other * (fprev * fbest)  / ((fother - fprev) * (fother - fbest));
 			}
-			const float trial = candidate - best;
+			const T trial = candidate - best;
 			const bool toward_other = (trial > 0) == (step > 0);						// rule 2: direction
 			if (toward_other && std::abs(trial) < 0.75 * std::abs(other - best)		// rule 2: near part
 			                 && std::abs(trial) < 0.5 * std::abs(e)) {					// rule 3: shrinking
@@ -115,7 +115,7 @@ float brent(F f, float x0, float x1, float TOL, std::size_t N) {
 		}
 
 		if (std::abs(fother) < std::abs(fbest)) {
-			float temp = best, ftemp = fbest;
+			T temp = best, ftemp = fbest;
 			best = other; fbest = fother;
 			other = temp; fother = ftemp;
 			prev = temp; fprev = ftemp;
@@ -126,14 +126,14 @@ float brent(F f, float x0, float x1, float TOL, std::size_t N) {
 }
 
 
-template <class F>
-std::vector<std::pair<float,float>> bracket_finder(F f, float lo, float hi, int steps) {
-	std::vector<std::pair<float,float>> out;
-	const float h = (hi - lo) / steps;
-	float a = lo, fa = f(a);
+template <class F, class T>
+std::vector<std::pair<T,T>> bracket_finder(F f, T lo, T hi, int steps) {
+	std::vector<std::pair<T,T>> out;
+	const T h = (hi - lo) / steps;
+	T a = lo, fa = f(a);
 	if (fa == 0.0) out.emplace_back(a, a);
 	for (int i = 1; i <= steps; ++i) {
-		float b = lo + i * h, fb = f(b);
+		T b = lo + i * h, fb = f(b);
 		if (fb == 0.0) out.emplace_back(b, b);          
 		else if (fa * fb < 0) out.emplace_back(a, b);
 		a = b;
@@ -142,10 +142,10 @@ std::vector<std::pair<float,float>> bracket_finder(F f, float lo, float hi, int 
 	return out;
 }
 
-template<class F>
- float simpson(F f, float a, float b, std::size_t n) {
-    float h = (b - a) / (2.0 * n);
-    float oddSum = 0.0, evenSum = 0.0;
+template<class F, class T>
+T simpson(F f, T a, T b, std::size_t n) {
+    T h = (b - a) / (2.0 * n);
+    T oddSum = 0.0, evenSum = 0.0;
     for (std::size_t j = 1; j <= n; ++j) {
         oddSum += f(a + (2.0 * j - 1.0) * h);           // x_1, x_3, ..., x_{2n-1}
         if (j < n) evenSum += f(a + (2.0 * j) * h);     // x_2, x_4, ..., x_{2n-2}

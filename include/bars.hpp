@@ -79,7 +79,10 @@
 */
 
 #pragma once
-#include <complex>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
 #include "input.hpp"
 #include "tools.hpp"
 
@@ -89,41 +92,41 @@ namespace audphys::bars{
 enum class BoundaryConditions { Free, Clamped, Hinged, Sliding };
 
 struct Dispersion {
-	double a;      // oscillating wave number
-	std::complex<double> b;      // b below the cutoff, ~b above it
-	bool above;    // true when a > a_c
+   double a;      // oscillating wave number
+   double b;      // b below the cutoff, ~b above it (always >= 0; `above` says which)
+   bool above;    // true when a > a_c
 };
 
 class Bar {
 public:
-	
-	Bar(double L_, double A_, double I_, double E_, double G_, double rho_, double kprime_)
-		: L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {}
+   
+   Bar(double L_, double A_, double I_, double E_, double G_, double rho_, double kprime_)
+      : L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {}
 
-	static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
-		return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
-	}
+   static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
+      return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
+   }
 
-	double get_length() const { return L; }
-	double get_area() const { return A; }
-	double get_inertia() const { return I; }
-	double get_young_mod() const { return E; }
-	double get_shear_mod() const { return G; }
-	double get_rho() const { return rho; }
-	double get_kprime() const { return kprime; }
+   double get_length() const { return L; }
+   double get_area() const { return A; }
+   double get_inertia() const { return I; }
+   double get_young_mod() const { return E; }
+   double get_shear_mod() const { return G; }
+   double get_rho() const { return rho; }
+   double get_kprime() const { return kprime; }
 
-	double get_s2() const { return L * L * A / I; }              // slenderness squared
-	double get_upsilon2() const { return E / (kprime * G); }    // upsilon^2
-	double get_wave_speed() const { return std::sqrt(E / rho); } // longitudinal wave speed c [m/s]
+   double get_s2() const { return L * L * A / I; }              // slenderness squared
+   double get_upsilon2() const { return E / (kprime * G); }    // upsilon^2
+   double get_wave_speed() const { return std::sqrt(E / rho); } // longitudinal wave speed c [m/s]
 
 private:
-	double L;      // Length [m]
-	double A;      // Cross-sectional area [m^2]
-	double I;      // Second moment of area [m^4]
-	double E;      // Young's modulus [Pa]
-	double G;      // Shear modulus [Pa]
-	double rho;    // Volumetric density [kg/m^3]
-	double kprime; // Shear factor [-]
+   double L;      // Length [m]
+   double A;      // Cross-sectional area [m^2]
+   double I;      // Second moment of area [m^4]
+   double E;      // Young's modulus [Pa]
+   double G;      // Shear modulus [Pa]
+   double rho;    // Volumetric density [kg/m^3]
+   double kprime; // Shear factor [-]
 };
 
 // Shear factors k'
@@ -166,7 +169,7 @@ using Mat4 = std::array<std::array<double,4>,4>;
 
 Mat4 basis(double x, const Dispersion& d, double u2);
 std::array<std::array<double, 4>,2> bc_rows(BoundaryConditions end, const Mat4& B);
-Mat4 build_f(BoundaryConditions left, BoundaryConditions right, const Dispersion& d, double u2);
+Mat4 build_F(BoundaryConditions left, BoundaryConditions right, const Dispersion& d, double u2);
 
 // Modal machinery
 inline double det3(double m00, double m01, double m02, // 3x3 determinant
@@ -194,9 +197,10 @@ inline double det4(const Mat4& F) {
 
 std::array<double,4> null_vector(const Mat4& F); // null vector of a near-singular 4x4 matrix from co factors of three of its rows. 
                                                  // The dropped row is chosen to give the largest vector, so no essential row is discarded
-double residual(const Mat4& F, const std::array<double,4>& C); // Relative residual |F C| / (max|F|max|C|): near zero at a true root
+double residual(const Mat4& F, const std::array<double,4>& C); // Relative residual: max over rows of |row . C| / (max|row| max|C|); near zero at a true root
 std::array<double,2> mode_eval(const std::array<double,4>& C, const Dispersion& d, double u2, double x); // W and Psi of a mode at x in [0,1]
 std::vector<double> scan_roots(Base base, double s2, double u2, double wbar_max); // roots a of a base case frequency with wbar <= wbar_max
+                                                                                  // (sign changes that are not true roots are dropped by their residual)
 
 
 

@@ -287,4 +287,53 @@ void BarModes::add_mode(double wbar_n) {
 	C.push_back(Cn);
 }
 
+// ---- Phase 2: modal synthesis -----------------------------------------------------
+
+PlayBar::PlayBar(const Bar& bar, BoundaryConditions left, BoundaryConditions right,
+                 double eta, float dt_, float x_listen, double w_max)
+	: m(bar, left, right, std::min(w_max, std::numbers::pi / dt_)),
+	  dt(dt_), L(bar.get_length()), mass(bar.get_rho() * bar.get_area() * bar.get_length())
+{
+	if (x_listen < 0.0f || x_listen > L) throw std::invalid_argument("PlayBar: x_listen outside [0, L]");
+	const std::size_t n = m.count();
+	tau.assign(n, 0.0); q.assign(n, 0.0); q_prev.assign(n, 0.0);
+	c1.assign(n, 0.0); c2.assign(n, 0.0); b.assign(n, 0.0); kick.assign(n, 0.0);
+	phi_contact.assign(n, 0.0); phi_listen.assign(n, 0.0);
+
+	const double zeta = 0.5 * eta;
+	for (std::size_t i = 0; i < n; ++i) {
+		const double w  = m.omega(i);
+		const double a  = zeta * w;                           // decay rate [1/s]
+		const double wd = w * std::sqrt(1.0 - zeta * zeta);   // damped frequency
+		const double R  = std::exp(-a * dt);
+		const double th = wd * dt;
+		tau[i]  = 1.0 / a;
+		c1[i]   = 2.0 * R * std::cos(th);
+		c2[i]   = R * R;
+		b[i]    = dt * R * std::sin(th) / (wd * mass);        // times phi_contact * F
+		kick[i] = std::exp(a * dt) * std::sin(th) / wd;       // q(-dt) = -kick * v for q(t) = v e^(-at) sin(wd t)/wd
+		phi_listen[i] = m.W(i, x_listen / L);
+	}
+}
+
+void PlayBar::set_contact(float x) {
+	if (x < 0.0f || x > L) throw std::invalid_argument("PlayBar::set_contact: x outside [0, L]");
+	x_contact = x;
+	for (std::size_t i = 0; i < q.size(); ++i) phi_contact[i] = m.W(i, x / L);
+}
+
+void PlayBar::strike(float x, float J) {
+	set_contact(x);
+	for (std::size_t i = 0; i < q.size(); ++i)
+		q_prev[i] -= kick[i] * (J / mass) * phi_contact[i];  // q unchanged: the bar is hit, not yet moved
+}
+
+void PlayBar::step(float F) {
+	for (std::size_t i = 0; i < q.size(); ++i) {
+		const double next = c1[i] * q[i] - c2[i] * q_prev[i] + b[i] * phi_contact[i] * F;
+		q_prev[i] = q[i];
+		q[i] = next;
+	}
+}
+
 } // namespace audphys::bars

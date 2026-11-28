@@ -1,9 +1,9 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
-#include "strings.hpp"
-#include "export.hpp"
-#include "analytic.hpp"
+#include "include/strings.hpp"
+#include "include/export.hpp"
+#include "include/analytic.hpp"
  
 using namespace audphys;
 using namespace audphys::strings;

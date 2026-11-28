@@ -82,6 +82,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
+#include <stdexcept>
 #include <vector>
 #include "input.hpp"
 #include "tools.hpp"
@@ -92,41 +94,41 @@ namespace audphys::bars{
 enum class BoundaryConditions { Free, Clamped, Hinged, Sliding };
 
 struct Dispersion {
-   double a;      // oscillating wave number
-   double b;      // b below the cutoff, ~b above it (always >= 0; `above` says which)
-   bool above;    // true when a > a_c
+	double a;      // oscillating wave number
+	double b;      // b below the cutoff, ~b above it (always >= 0; `above` says which)
+	bool above;    // true when a > a_c
 };
 
 class Bar {
 public:
-   
-   Bar(double L_, double A_, double I_, double E_, double G_, double rho_, double kprime_)
-      : L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {}
+	
+	Bar(double L_, double A_, double I_, double E_, double G_, double rho_, double kprime_)
+		: L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {}
 
-   static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
-      return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
-   }
+	static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
+		return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
+	}
 
-   double get_length() const { return L; }
-   double get_area() const { return A; }
-   double get_inertia() const { return I; }
-   double get_young_mod() const { return E; }
-   double get_shear_mod() const { return G; }
-   double get_rho() const { return rho; }
-   double get_kprime() const { return kprime; }
+	double get_length() const { return L; }
+	double get_area() const { return A; }
+	double get_inertia() const { return I; }
+	double get_young_mod() const { return E; }
+	double get_shear_mod() const { return G; }
+	double get_rho() const { return rho; }
+	double get_kprime() const { return kprime; }
 
-   double get_s2() const { return L * L * A / I; }              // slenderness squared
-   double get_upsilon2() const { return E / (kprime * G); }    // upsilon^2
-   double get_wave_speed() const { return std::sqrt(E / rho); } // longitudinal wave speed c [m/s]
+	double get_s2() const { return L * L * A / I; }              // slenderness squared
+	double get_upsilon2() const { return E / (kprime * G); }    // upsilon^2
+	double get_wave_speed() const { return std::sqrt(E / rho); } // longitudinal wave speed c [m/s]
 
 private:
-   double L;      // Length [m]
-   double A;      // Cross-sectional area [m^2]
-   double I;      // Second moment of area [m^4]
-   double E;      // Young's modulus [Pa]
-   double G;      // Shear modulus [Pa]
-   double rho;    // Volumetric density [kg/m^3]
-   double kprime; // Shear factor [-]
+	double L;      // Length [m]
+	double A;      // Cross-sectional area [m^2]
+	double I;      // Second moment of area [m^4]
+	double E;      // Young's modulus [Pa]
+	double G;      // Shear modulus [Pa]
+	double rho;    // Volumetric density [kg/m^3]
+	double kprime; // Shear factor [-]
 };
 
 // Shear factors k'
@@ -249,5 +251,66 @@ private:
    std::vector<double> res;
    std::vector<std::array<double, 4>> C;
 };
+
+// ---- Phase 2: modal synthesis -----------------------------------------------------
+//
+// Each mode is a damped oscillator, pushed by the force F at the contact point x_c:
+//     q_n'' + 2 zeta w_n q_n' + w_n^2 q_n = W_n(x_c) F(t) / m,     m = rho A L  (mass of the whole bar)
+// The sound is the bar's displacement at the pickup x_p:
+//     y = sum_n q_n W_n(x_p)   [m]
+// Why m: with modes normalized so integral (W^2 + Psi^2/s^2) dx = 1, the "modal mass" of every mode
+// works out to rho A L, the mass of the whole bar.
+// Damping: loss factor eta, zeta = eta/2 for every mode. A mode's amplitude decays as e^(-zeta w_n t),
+// so higher modes die out faster.
+// Same recurrence as PlayString:  q[k+1] = 2R cos(w_d dt) q[k] - R^2 q[k-1] + b F,  R = e^(-zeta w_n dt)
+
+class PlayBar {
+public:
+   // w_max [rad/s]: highest mode kept (also capped at the Nyquist limit pi/dt). x_listen in metres from the left end.
+   PlayBar(const Bar& bar, BoundaryConditions left, BoundaryConditions right,
+           double eta, float dt_, float x_listen, double w_max);
+
+   std::size_t modes() const { return q.size(); }
+   double frequency(std::size_t i) const { return m.omega(i); }   // [rad/s]
+   double decay_time(std::size_t i) const { return tau[i]; }      // [s], amplitude falls by 1/e
+   float timestep() const { return dt; }
+   const BarModes& shapes() const { return m; }
+
+   void set_contact(float x);                 // [m] from the left end
+   float contact() const { return x_contact; }
+
+   // Excitations add to whatever the bar is already doing (superposition).
+   void strike(float x, float J);             // impulse J [N s] at x [m]
+   void step(float F = 0.0f);                 // advance one sample with force F [N] at the contact point
+
+   float output() const { return static_cast<float>(sum(phi_listen)); }  // displacement at the pickup [m]
+   double contact_displacement() const { return sum(phi_contact); }
+
+private:
+   BarModes m;
+   float dt;
+   double L;                        // bar length [m]
+   double mass;                     // rho A L [kg]
+   float x_contact = -1.0f;         // < 0: no contact point yet
+   std::vector<double> tau;         // decay time per mode [s]
+   std::vector<double> q, q_prev;   // modal displacement now and one sample ago [m]
+   std::vector<double> c1, c2, b;   // recurrence coefficients
+   std::vector<double> kick;        // q[-1] per unit modal velocity, for strike()
+   std::vector<double> phi_contact; // W_n at the contact point
+   std::vector<double> phi_listen;  // W_n at the pickup
+
+   double sum(const std::vector<double>& phi) const {
+      double y = 0.0;
+      for (std::size_t i = 0; i < q.size(); ++i) y += q[i] * phi[i];
+      return y;
+   }
+};
+
+// Free vibration for N samples.
+inline std::vector<float> render(PlayBar& bar, std::size_t N) {
+   std::vector<float> out(N);
+   for (std::size_t k = 0; k < N; ++k) { bar.step(); out[k] = bar.output(); }
+   return out;
+}
 
 }

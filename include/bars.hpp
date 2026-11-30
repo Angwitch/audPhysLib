@@ -107,7 +107,8 @@ public:
 
 	static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
 		return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
-	}
+	} // For istropic materials (steel, aluminium, etc.) the shear modulus
+     // is fixed by E and v.
 
 	double get_length() const { return L; }
 	double get_area() const { return A; }

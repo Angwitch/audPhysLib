@@ -60,7 +60,237 @@ Where
 g_k and h_k are also computed by recursions, refer to 
 N.M. Temme, On the numerical evaluation of the ordinary Bessel function of the second kind, Journal of Computational Physics, vol 21, 343 (1976).
 */
+#include <cmath>
+#include <limits>
+#include <numbers>
+
+namespace audphys::membranes {
+
+namespace {
+constexpr double PI    = std::numbers::pi;
+constexpr double EPS   = std::numeric_limits<double>::epsilon();
+constexpr double TINY  = 1e-300;   // guard against division by zero in Lentz's method
+constexpr double BIG   = 1e250;    // rescale threshold for the downward recurrence
+constexpr int    MAXIT = 100000;
+
+bool is_integer(double v) { return std::floor(v) == v; }
+
+// J_v(x) by direct power series, valid when x is small compared to v
+//   J_v(x) = (x/2)^v sum_k (-x^2/4)^k / (k! Gamma(v+k+1))
+double series_J(double v, double x) {
+	double prefix = std::exp(v * std::log(0.5 * x) - std::lgamma(v + 1.0));
+	double q = -0.25 * x * x;
+	double term = 1.0, sum = 1.0;
+	for (int k = 1; k < MAXIT; ++k) {
+		term *= q / (k * (v + k));
+		sum += term;
+		if (std::fabs(term) < EPS * std::fabs(sum)) break;
+	}
+	return prefix * sum;
+}
+
+// Large-x asymptotic form (A&S 9.2.28-9.2.30): J_v = M cos(theta), Y_v = M sin(theta)
+void asymptotic_JY(double v, double x, double& J, double& Y) {
+	double mu = 4.0 * v * v;
+	double s  = 1.0 / ((2.0 * x) * (2.0 * x));
+	double M2 = 1.0 + (mu - 1.0) / 2.0 * s
+	                + 1.0 * 3.0 * (mu - 1.0) * (mu - 9.0) / (2.0 * 4.0) * s * s
+	                + 1.0 * 3.0 * 5.0 * (mu - 1.0) * (mu - 9.0) * (mu - 25.0) / (2.0 * 4.0 * 6.0) * s * s * s;
+	double M  = std::sqrt(2.0 / (PI * x) * M2);
+	double t  = 1.0 / (4.0 * x);
+	double theta = x - (0.5 * v + 0.25) * PI
+	             + (mu - 1.0) / 2.0 * t
+	             + (mu - 1.0) * (mu - 25.0) / 6.0 * t * t * t
+	             + (mu - 1.0) * (mu * mu - 114.0 * mu + 1073.0) / 5.0 * std::pow(t, 5)
+	             + (mu - 1.0) * (5.0 * mu * mu * mu - 1535.0 * mu * mu + 54703.0 * mu - 375733.0) / 14.0 * std::pow(t, 7);
+	J = M * std::cos(theta);
+	Y = M * std::sin(theta);
+}
+
+// Steed's method for J_v and Y_v together (v >= 0, x > 0)
+//   mu = v - floor(v + 1/2), |mu| <= 1/2
+//   CF1 gives f_v = J'_v / J_v; downward recurrence carries it to order mu
+//   x <= 2: Temme's series gives Y_mu, Y_{mu+1}; J_mu from the Wronskian
+//   x >  2: CF2 gives p + iq; J_mu = +-(W/[q + sigma(p - f_mu)])^{1/2}, sigma = (p - f_mu)/q
+//   Y is carried from mu up to v by forward recurrence
+void steed_JY(double v, double x, double& Jv, double& Yv) {
+	const int    n  = static_cast<int>(std::floor(v + 0.5));
+	const double mu = v - n;
+	const double xi = 1.0 / x;
+	const double W  = 2.0 / (PI * x);   // Wronskian
+
+	// CF1 (modified Lentz): f_v = v/x - J_{v+1}/J_v
+	int isign = 1;
+	double h = v * xi; if (h < TINY) h = TINY;
+	double b = 2.0 * v * xi, d = 0.0, c = h;
+	for (int i = 1; i < MAXIT; ++i) {
+		b += 2.0 * xi;
+		d = b - d; if (std::fabs(d) < TINY) d = TINY;
+		c = b - 1.0 / c; if (std::fabs(c) < TINY) c = TINY;
+		d = 1.0 / d;
+		double del = c * d;
+		h *= del;
+		if (d < 0.0) isign = -isign;
+		if (std::fabs(del - 1.0) < EPS) break;
+	}
+
+	// Downward recurrence from v to mu (unnormalised)
+	double Jl  = isign * 1.0;
+	double Jpl = h * Jl;
+	double Jl1 = Jl, Jp1 = Jpl;   // values at order v, rescaled alongside
+	double fact = v * xi;
+	for (int l = n; l >= 1; --l) {
+		double Jtemp = fact * Jl + Jpl;
+		fact -= xi;
+		Jpl = fact * Jtemp - Jl;
+		Jl  = Jtemp;
+		if (std::fabs(Jl) > BIG) { Jl /= BIG; Jpl /= BIG; Jl1 /= BIG; Jp1 /= BIG; }
+	}
+	if (Jl == 0.0) Jl = EPS;
+	const double f = Jpl / Jl;   // f_mu = J'_mu / J_mu
+
+	double Jmu, Ymu, Ymu1;
+	if (x <= 2.0) {
+		// Temme's series
+		double x2 = 0.5 * x, pimu = PI * mu;
+		double fct  = (std::fabs(pimu) < EPS) ? 1.0 : pimu / std::sin(pimu);
+		double dd   = -std::log(x2);
+		double e    = mu * dd;
+		double fct2 = (std::fabs(e) < EPS) ? 1.0 : std::sinh(e) / e;
+		double gampl = 1.0 / std::tgamma(1.0 + mu);
+		double gammi = 1.0 / std::tgamma(1.0 - mu);
+		double gam1  = (std::fabs(mu) < 1e-4) ? -0.5772156649015329 : (gammi - gampl) / (2.0 * mu);
+		double gam2  = 0.5 * (gammi + gampl);
+		double ff = 2.0 / PI * fct * (gam1 * std::cosh(e) + gam2 * fct2 * dd);
+		e = std::exp(e);
+		double p = e / (gampl * PI);
+		double q = 1.0 / (e * PI * gammi);
+		double pimu2 = 0.5 * pimu;
+		double fct3  = (std::fabs(pimu2) < EPS) ? 1.0 : std::sin(pimu2) / pimu2;
+		double r = PI * pimu2 * fct3 * fct3;
+		double ck = 1.0, dq = -x2 * x2;
+		double sum = ff + r * q, sum1 = p;
+		for (int i = 1; i < MAXIT; ++i) {
+			ff = (i * ff + p + q) / (i * i - mu * mu);
+			ck *= dq / i;
+			p /= (i - mu);
+			q /= (i + mu);
+			double del = ck * (ff + r * q);
+			sum += del;
+			sum1 += ck * p - i * del;
+			if (std::fabs(del) < (1.0 + std::fabs(sum)) * EPS) break;
+		}
+		Ymu  = -sum;
+		Ymu1 = -sum1 * 2.0 * xi;
+		double Ymup = mu * xi * Ymu - Ymu1;
+		Jmu = W / (Ymup - f * Ymu);
+	} else {
+		// CF2 (modified Lentz, complex): p + iq = (J'_mu + iY'_mu)/(J_mu + iY_mu)
+		double a = 0.25 - mu * mu;
+		double p = -0.5 * xi, q = 1.0;
+		double br = 2.0 * x, bi = 2.0;
+		double fc = a * xi / (p * p + q * q);
+		double cr = br + q * fc, ci = bi + p * fc;
+		double den = br * br + bi * bi;
+		double dr = br / den, di = -bi / den;
+		double dlr = cr * dr - ci * di, dli = cr * di + ci * dr;
+		double temp = p * dlr - q * dli; q = p * dli + q * dlr; p = temp;
+		for (int i = 2; i < MAXIT; ++i) {
+			a += 2.0 * (i - 1);
+			bi += 2.0;
+			dr = a * dr + br;
+			di = a * di + bi;
+			if (std::fabs(dr) + std::fabs(di) < TINY) dr = TINY;
+			fc = a / (cr * cr + ci * ci);
+			cr = br + cr * fc;
+			ci = bi - ci * fc;
+			if (std::fabs(cr) + std::fabs(ci) < TINY) cr = TINY;
+			den = dr * dr + di * di;
+			dr /= den; di = -di / den;
+			dlr = cr * dr - ci * di; dli = cr * di + ci * dr;
+			temp = p * dlr - q * dli; q = p * dli + q * dlr; p = temp;
+			if (std::fabs(dlr - 1.0) + std::fabs(dli) < EPS) break;
+		}
+		double sigma = (p - f) / q;
+		Jmu = std::sqrt(W / (q + sigma * (p - f)));
+		Jmu = std::copysign(Jmu, Jl);
+		Ymu = sigma * Jmu;
+		Ymu1 = Ymu * (mu * xi - p - q / sigma);
+	}
+
+	// Normalise the downward-recurred J, forward-recur Y
+	Jv = Jl1 * (Jmu / Jl);
+	for (int i = 1; i <= n; ++i) {
+		double Ytemp = (mu + i) * 2.0 * xi * Ymu1 - Ymu;
+		Ymu = Ymu1; Ymu1 = Ytemp;
+	}
+	Yv = Ymu;
+}
+
+// J_v(x), Y_v(x) for v >= 0, x > 0, choosing the method by regime
+void JY_positive(double v, double x, double& J, double& Y, bool need_Y) {
+	if (x > 25.0 && x > v * v) { asymptotic_JY(v, x, J, Y); return; }
+	if (!need_Y && (x < 1.0 || v > 0.25 * x * x)) { J = series_J(v, x); Y = 0.0; return; }
+	steed_JY(v, x, J, Y);
+}
+} // namespace
+
 float RectangularMembrane::mode_frequencies(std::size_t m, std::size_t n) {
 	return std::sqrt(tension/sigma) * std::sqrt(m*m / (lx*lx) + n*n / (ly*ly));
 }
 
+float RectangularMembrane::dispersion(std::size_t m, std::size_t n, float x, float y, float t,
+                                      float A, float M, float N) {
+	const float omega = mode_frequencies(m, n);
+	return A * std::sin(m * static_cast<float>(PI) * x / lx)
+	         * std::sin(n * static_cast<float>(PI) * y / ly)
+	         * (M * std::sin(omega * t) + N * std::cos(omega * t));
+}
+
+float RectangularMembrane::dispersion(std::size_t m, std::size_t n, float x, float y, float t, float a) {
+	if (lx != ly || std::fabs(a) > 1.0f) return std::numeric_limits<float>::quiet_NaN();
+	const float b = std::sqrt(1.0f - a * a);
+	const float k = static_cast<float>(PI) / lx;
+	const float z_mn = std::sin(m * k * x) * std::sin(n * k * y);
+	const float z_nm = std::sin(n * k * x) * std::sin(m * k * y);
+	return (a * z_mn + b * z_nm) * std::cos(mode_frequencies(m, n) * t);
+}
+
+float bessel(float v_in, float z_in) {
+	const double v = v_in, z = z_in;
+	if (std::isnan(v) || std::isnan(z)) return std::numeric_limits<float>::quiet_NaN();
+
+	const bool v_int = is_integer(v);
+	// x < 0: only defined for integer order; J_n(-x) = (-1)^n J_n(x)
+	if (z < 0.0 && !v_int) return std::numeric_limits<float>::quiet_NaN();   // domain error
+	const double x = std::fabs(z);
+	const double av = std::fabs(v);
+	double parity = 1.0;
+	if (z < 0.0 && std::fmod(av, 2.0) != 0.0) parity = -1.0;
+
+	if (x == 0.0) {
+		if (v == 0.0) return 1.0f;
+		if (v > 0.0 || v_int) return 0.0f;
+		return std::numeric_limits<float>::infinity();   // J_{-v}(0) diverges for non-integer v
+	}
+
+	if (v >= 0.0) {
+		double J, Y;
+		JY_positive(v, x, J, Y, false);
+		return static_cast<float>(parity * J);
+	}
+	// v < 0
+	if (v_int) {
+		// J_{-n} = (-1)^n J_n
+		double J, Y;
+		JY_positive(av, x, J, Y, false);
+		double s = (std::fmod(av, 2.0) != 0.0) ? -1.0 : 1.0;
+		return static_cast<float>(parity * s * J);
+	}
+	// J_{-v}(x) = cos(v pi) J_v(x) - sin(v pi) Y_v(x)
+	double J, Y;
+	JY_positive(av, x, J, Y, true);
+	return static_cast<float>(std::cos(av * PI) * J - std::sin(av * PI) * Y);
+}
+
+} // namespace audphys::membranes

@@ -1,4 +1,6 @@
 #include "membranes.hpp"
+#include "export.hpp"
+#include "tools.hpp"
 /*
 BESSEL FUNCTION OF THE FIRST AND SECOND KIND ("https://www.boost.org/doc/libs/latest/libs/math/doc/html/math_toolkit/bessel/bessel_first.html")
 When x is negative, the order v must be an integer or the result is a domain error. IF the order is an integer then the function is odd for 
@@ -62,12 +64,15 @@ N.M. Temme, On the numerical evaluation of the ordinary Bessel function of the s
 */
 #include <cmath>
 #include <limits>
-#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <complex>
+#include <algorithm>
 
 namespace audphys::membranes {
 
 namespace {
-constexpr double PI    = std::numbers::pi;
+constexpr double PI    = 3.14159265358979323846;
 constexpr double EPS   = std::numeric_limits<double>::epsilon();
 constexpr double TINY  = 1e-300;   // guard against division by zero in Lentz's method
 constexpr double BIG   = 1e250;    // rescale threshold for the downward recurrence
@@ -291,6 +296,132 @@ float bessel(float v_in, float z_in) {
 	double J, Y;
 	JY_positive(av, x, J, Y, true);
 	return static_cast<float>(std::cos(av * PI) * J - std::sin(av * PI) * Y);
+}
+
+std::vector<float> bessel_zeros(std::size_t m, std::size_t count) {
+	// Walk along x in steps of 1 looking for sign changes of J_m (consecutive zeros are
+	// more than pi apart, so no step can skip one), then bisect each bracket.
+	std::vector<float> zeros;
+	zeros.reserve(count);
+	const float fm = static_cast<float>(m);
+	float lo = (m == 0) ? 1e-3f : fm;	// the first zero of J_m lies above m
+	float f_lo = bessel(fm, lo);
+	while (zeros.size() < count) {
+		float hi = lo + 1.0f;
+		float f_hi = bessel(fm, hi);
+		if ((f_lo < 0.0f) != (f_hi < 0.0f)) {
+			float a = lo, b = hi, fa = f_lo;
+			for (int i = 0; i < 40; ++i) {
+				float mid = 0.5f * (a + b), f_mid = bessel(fm, mid);
+				if ((fa < 0.0f) != (f_mid < 0.0f)) b = mid; else { a = mid; fa = f_mid; }
+			}
+			zeros.push_back(0.5f * (a + b));
+		}
+		lo = hi; f_lo = f_hi;
+	}
+	return zeros;
+}
+
+BesselZeroTable::BesselZeroTable(std::size_t max_m, std::size_t max_n) : M(max_m), N(max_n) {
+	z.reserve((M + 1) * N);
+	for (std::size_t m = 0; m <= M; ++m) {
+		std::vector<float> row = bessel_zeros(m, N);
+		z.insert(z.end(), row.begin(), row.end());
+	}
+}
+
+float BesselZeroTable::zero(std::size_t m, std::size_t n) const {
+	if (!contains(m, n))
+		throw std::out_of_range("BesselZeroTable: (m,n) = (" + std::to_string(m) + "," + std::to_string(n) +
+		                        ") outside table m <= " + std::to_string(M) + ", 1 <= n <= " + std::to_string(N));
+	return z[m * N + (n - 1)];
+}
+
+std::size_t BesselZeroTable::degeneracy(std::size_t m, std::size_t n, float rel_tol) const {
+	const float target = zero(m, n);
+	std::size_t count = 0;
+	for (std::size_t mm = 0; mm <= M; ++mm)
+		for (std::size_t nn = 1; nn <= N; ++nn)
+			if (std::fabs(z[mm * N + (nn - 1)] - target) <= rel_tol * target)
+				count += (mm == 0) ? 1 : 2;
+	return count;
+}
+
+const BesselZeroTable& CircularMembrane::zero_table() {
+	static const BesselZeroTable table(30, 30);	// built once, on first use
+	return table;
+}
+
+float CircularMembrane::mode_frequencies(std::size_t m, std::size_t n) {
+	if (n == 0) return std::numeric_limits<float>::quiet_NaN();
+	const BesselZeroTable& t = zero_table();
+	const float j = t.contains(m, n) ? t.zero(m, n) : bessel_zeros(m, n).back();
+	return j / a * std::sqrt(tension / sigma);
+}
+
+std::size_t CircularMembrane::degeneracy(std::size_t m, std::size_t n) const {
+	const BesselZeroTable& t = zero_table();
+	if (t.contains(m, n)) return t.degeneracy(m, n);
+	// Outside the table: Bourget's hypothesis (proved by Siegel, 1929) says J_m and J_m'
+	// share no positive zeros for m != m', so only the cos/sin pair can coincide.
+	return (m == 0) ? 1 : 2;
+}
+
+std::vector<float> CircularMembrane::strike(const StrikeSettings& s, int sample_rate) const {
+	// Each mode (m,n) has shape phi_mn(r,theta) = J_m(j_mn r/a) cos(m theta) and angular frequency
+	// w_mn = (j_mn/a) sqrt(T/sigma). A strike at r_s excites mode (m,n) in proportion to phi_mn there,
+	// the pickup hears it in proportion to phi_mn at the pickup, and each is divided by the mode's
+	// norm  int phi^2 dA = (pi a^2 / 2) J_{m+1}(j_mn)^2 (doubled for m = 0).
+	// Striking at angle 0 excites only the cos(m theta) partner of each degenerate pair.
+	const std::size_t total = static_cast<std::size_t>(s.duration * sample_rate);
+	std::vector<double> acc(total, 0.0);
+	const BesselZeroTable& t = zero_table();
+	const double c = std::sqrt(static_cast<double>(tension) / sigma);
+	const double w01 = t.zero(0, 1) / a * c;
+	const double w_max = 2.0 * PI * std::min(20000.0, 0.45 * sample_rate);	// stay below hearing and Nyquist
+	const double dt = 1.0 / sample_rate;
+
+	for (std::size_t m = 0; m <= t.max_m(); ++m) {
+		for (std::size_t n = 1; n <= t.max_n(); ++n) {
+			const float j = t.zero(m, n);
+			const double w = j / a * c;
+			if (w > w_max) break;	// zeros increase with n
+			const double fm = static_cast<double>(m);
+			const double phi_s = bessel(m, j * s.r);
+			const double phi_p = bessel(m, j * s.pickup_r) * std::cos(fm * s.pickup_theta);
+			const double jm1 = bessel(m + 1, j);
+			const double norm = 0.5 * PI * jm1 * jm1 * (m == 0 ? 2.0 : 1.0);
+			// Mallet as a half-sine force pulse of length T: spectrum cos(wT/2) / (1 - (wT/pi)^2), 1 at w = 0
+			const double wT = w * s.contact_time;
+			const double den = 1.0 - (wT / PI) * (wT / PI);
+			const double mallet = (std::fabs(den) < 1e-9) ? PI / 4.0 : std::cos(0.5 * wT) / den;
+			const double amp = phi_s * phi_p / norm * mallet;
+			if (amp == 0.0) continue;
+			// Damped oscillator amp e^{-t/tau} cos(w t), advanced by one complex multiply per sample
+			const double tau = s.decay * w01 / w;
+			const std::complex<double> step = std::exp(std::complex<double>(-dt / tau, w * dt));
+			std::complex<double> z(amp, 0.0);
+			for (std::size_t k = 0; k < total; ++k) {
+				acc[k] += z.real();
+				z *= step;
+				if (std::abs(z) < 1e-12 * std::fabs(amp)) break;
+			}
+		}
+	}
+
+	// 20 ms fade-out so the file does not end on a click, then normalise
+	const std::size_t fade = std::min<std::size_t>(total, static_cast<std::size_t>(0.02 * sample_rate));
+	for (std::size_t k = 0; k < fade; ++k) acc[total - 1 - k] *= static_cast<double>(k) / fade;
+	double peak = 0.0;
+	for (double v : acc) peak = std::max(peak, std::fabs(v));
+	std::vector<float> out(total, 0.0f);
+	if (peak > 0.0)
+		for (std::size_t k = 0; k < total; ++k) out[k] = static_cast<float>(0.9 * acc[k] / peak);
+	return out;
+}
+
+bool CircularMembrane::write_wav(const std::string& file_name, const StrikeSettings& s, int sample_rate, int bit_depth) const {
+	return audphys::write_mono_wav(file_name, sample_rate, bit_depth, strike(s, sample_rate));
 }
 
 } // namespace audphys::membranes

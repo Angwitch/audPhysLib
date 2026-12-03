@@ -62,8 +62,20 @@ ModalBank::ModalBank(ModalModel model, double dt) : mm(std::move(model)), h(dt) 
 	const std::size_t N = mm.count();
 	A11.resize(N); A12.resize(N); A21.resize(N); A22.resize(N); B1.resize(N); B2.resize(N);
 	q.assign(N, 0.0); v.assign(N, 0.0); qn.assign(N, 0.0); vn.assign(N, 0.0); f.assign(N, 0.0);
+	coefficients();
+}
+
+void ModalBank::set_frequency_scale(double s) {
+	if (!(s > 0.0)) throw std::invalid_argument("ModalBank::set_frequency_scale: scale must be > 0");
+	if (s == scale) return;
+	scale = s;
+	coefficients();
+}
+
+void ModalBank::coefficients() {
+	const std::size_t N = mm.count();
 	for (std::size_t n = 0; n < N; ++n) {
-		const double w = mm.omega(n), a = mm.decay_rate(n), w2 = w * w;
+		const double w = mm.omega(n) * scale, a = mm.decay_rate(n), w2 = w * w;
 		const double g2 = w2 - a * a;
 		double C, S;
 		if (g2 > 0.0) {
@@ -108,7 +120,7 @@ double ModalBank::predicted_velocity(std::size_t i) const { return sum(vn, i); }
 double ModalBank::energy() const {
 	double E = 0.0;
 	for (std::size_t n = 0; n < q.size(); ++n) {
-		const double w = mm.omega(n);
+		const double w = mm.omega(n) * scale;
 		E += 0.5 * mm.modal_mass(n) * (v[n] * v[n] + w * w * q[n] * q[n]);
 	}
 	return E;
@@ -130,7 +142,7 @@ void ModalBank::pluck(std::size_t i, double hgt) {
 	const auto& s = phi.at(i);
 	double compliance = 0.0;
 	for (std::size_t n = 0; n < q.size(); ++n) {
-		const double w = mm.omega(n);
+		const double w = mm.omega(n) * scale;
 		compliance += s[n] * s[n] / (mm.modal_mass(n) * w * w);
 	}
 	if (!(compliance > 0.0)) throw std::invalid_argument("ModalBank::pluck: no mode moves at this point");
@@ -195,7 +207,7 @@ double ModalBank::residual_compliance(std::size_t i, std::size_t j) const {
 		const double w = mm.omega(n);
 		kept += a[n] * b[n] / (mm.modal_mass(n) * w * w);
 	}
-	return mm.static_compliance(where[i], where[j]) - kept;
+	return (mm.static_compliance(where[i], where[j]) - kept) / (scale * scale);  // stiffness ~ scale^2
 }
 
 } // namespace audphys

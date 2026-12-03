@@ -187,3 +187,25 @@ TEST(finished_exciter_stays_valid_and_silent) {
 	for (int k = 0; k < int(0.05 * fs); ++k) { inst.step(); after = std::max(after, std::abs(inst.output())); }
 	CHECK(after <= before * 1.0001);
 }
+
+TEST(bowed_string_follows_a_retune) {
+	// A finger sliding up a semitone while the string is bowed: Instrument::retune scales the string's
+	// modes and the bow's cached gains, and the Helmholtz motion moves to the new pitch.
+	const double fs = 48000.0, L = 0.33;
+	const strings::String str(L, 6e-4, 60.0, 3e-4, { 2e11, 4e7 });
+	Instrument inst(fs);
+	const auto s = inst.add_part(strings::modal_model(str, strings::Air(), 2 * PI * 12000));
+	inst.add<Bow>(inst.at(s, { L / 9.0 }), 0.1, 0.05);
+	inst.add_pickup(inst.at(s, { L / 2.0 }), Measure::Velocity);
+	const double semitone = std::pow(2.0, 1.0 / 12.0);
+	std::vector<float> y;
+	for (int k = 0; k < int(1.2 * fs); ++k) {
+		const double t = k / fs;
+		if (t > 0.3 && t < 0.4) inst.retune(s, 1.0 + (semitone - 1.0) * (t - 0.3) / 0.1);  // 100 ms slide
+		if (t >= 0.4) inst.retune(s, semitone);
+		inst.step();
+		if (t >= 0.7) y.push_back(float(inst.output()));
+	}
+	const double f1 = semitone * str.wavespeed() / (2 * L);
+	CHECK_NEAR(peak_near(y, fs, 2 * PI * f1), 2 * PI * f1, 5e-3);
+}

@@ -175,6 +175,20 @@ void Instrument::attach(std::unique_ptr<Exciter> e) {
 	active.push_back({ std::move(e), gy, gv });
 }
 
+void Instrument::retune(std::size_t part, double scale) {
+	ModalBank& b = banks.at(part);
+	if (scale == b.frequency_scale()) return;
+	b.set_frequency_scale(scale);
+	for (auto& a : active) {
+		const Site s = a.e->site();
+		if (s.part != part) continue;
+		a.gy = b.gain_y(s.point, s.point) + b.residual_compliance(s.point, s.point);
+		a.gv = b.gain_v(s.point, s.point);
+	}
+	for (const auto& j : joints)
+		if (j.a.part == part || j.b.part == part) { joints_dirty = true; break; }
+}
+
 void Instrument::pluck(Site s, double height) { banks.at(s.part).pluck(s.point, height); }
 void Instrument::strike(Site s, double impulse) { banks.at(s.part).apply_impulse(s.point, impulse); }
 

@@ -107,6 +107,13 @@ public:
 	void pluck(std::size_t i, double h);
 	void reset();                               // back to rest
 
+	// Multiply every mode's frequency by s (relative to the model; 1 = as built), keeping the motion and
+	// the decay rates: a part whose stopped length or tension changes while it sounds (vibrato, a
+	// slide, a bend). The static stiffness scales with s^2, as for a tension change. Cheap enough to
+	// call every few samples; Instrument::retune also refreshes what the instrument caches.
+	void set_frequency_scale(double s);
+	double frequency_scale() const { return scale; }
+
 	void step() { predict(); commit(); }
 	void predict();
 	void correct(std::size_t i, double F);
@@ -124,9 +131,10 @@ public:
 
 private:
 	double sum(const std::vector<double>& x, std::size_t i) const;
+	void coefficients();
 
 	ModalModel mm;
-	double h;
+	double h, scale = 1.0;
 	std::vector<double> A11, A12, A21, A22, B1, B2;  // per mode: state map and force map (B includes 1/m)
 	std::vector<double> q, v, qn, vn, f;             // state, prediction, pending modal force
 	std::vector<std::vector<double>> phi;            // phi[point][mode]

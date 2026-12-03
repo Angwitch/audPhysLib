@@ -147,6 +147,9 @@ public:
 	std::size_t add_part(ModalModel model);
 	std::size_t parts() const { return banks.size(); }
 	ModalBank& part(std::size_t i) { return banks.at(i); }
+	// Change a part's pitch while it sounds (ModalBank::set_frequency_scale), keeping the exciters and
+	// joints on it consistent
+	void retune(std::size_t part, double scale);
 	const ModalBank& part(std::size_t i) const { return banks.at(i); }
 	Site at(std::size_t part, const Point& p);  // registers p (or finds it, if already registered)
 

@@ -100,3 +100,33 @@ TEST(bar_modal_model_mass_and_shapes) {
 		CHECK_NEAR(m.shape(n, { 0.3 * 0.0764 }), modes.W(n, 0.3), 1e-12);
 	}
 }
+
+// A mode whose frequency is raised slowly keeps its energy-to-frequency ratio (the adiabatic invariant of
+// an oscillator): doubling the frequency over many periods doubles the energy. Scaled back, the bank's
+// period returns to the model's.
+TEST(modal_bank_frequency_glide_is_adiabatic) {
+	const double w0 = 2 * PI * 200.0, fs = 48000.0;
+	ModalModel m({ w0 }, { 0.0 }, { 0.01 }, [](std::size_t, const Point&) { return 1.0; });
+	ModalBank b(m, 1.0 / fs);
+	const auto p = b.add_point({});
+	b.apply_impulse(p, 1e-3);
+	b.step();
+	const double E0 = b.energy();
+	const int glide = int(2.0 * fs);  // 2 s, 400-800 periods
+	for (int k = 0; k < glide; ++k) {
+		b.set_frequency_scale(1.0 + double(k + 1) / glide);
+		b.step();
+	}
+	CHECK_NEAR(b.energy() / E0, 2.0, 2e-3);
+	CHECK_NEAR(b.frequency_scale(), 2.0, 1e-12);
+	// period at scale 2: count upward zero crossings over 0.5 s
+	int up = 0;
+	double last = b.displacement(p);
+	for (int k = 0; k < int(0.5 * fs); ++k) {
+		b.step();
+		const double y = b.displacement(p);
+		if (last < 0.0 && y >= 0.0) ++up;
+		last = y;
+	}
+	CHECK(std::abs(up - 200) <= 1);  // 400 Hz for 0.5 s
+}

@@ -347,8 +347,10 @@ void Instrument::step() {
 		out[m.channel] += std::clamp(volts, -clip, clip);
 	}
 
-	active.erase(std::remove_if(active.begin(), active.end(), [&](const Active& a) { return a.e->finished(t); }),
-	             active.end());
+	// finished exciters leave the active list but are not destroyed: references from add() stay valid
+	for (auto& a : active)
+		if (a.e->finished(t)) retired.push_back(std::move(a.e));
+	active.erase(std::remove_if(active.begin(), active.end(), [](const Active& a) { return !a.e; }), active.end());
 }
 
 std::vector<std::vector<float>> Instrument::render(std::size_t samples) {

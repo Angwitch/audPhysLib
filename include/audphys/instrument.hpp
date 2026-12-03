@@ -157,6 +157,8 @@ public:
 	void connect(Site a, Site b, double stiffness, double damping);
 
 	// ---- Excitation
+	// The returned reference stays valid for the instrument's lifetime: an exciter that has finished stops
+	// acting but is kept, so a player may go on adjusting it (a bow whose stroke has ended, say).
 	template<class E, class... Args>
 	E& add(Args&&... args) {
 		auto e = std::make_unique<E>(std::forward<Args>(args)...);
@@ -166,7 +168,7 @@ public:
 	}
 	void pluck(Site s, double height);   // see ModalBank::pluck
 	void strike(Site s, double impulse); // instant impulse [N s]
-	std::size_t exciters() const { return active.size(); }
+	std::size_t exciters() const { return active.size(); }  // the ones still acting
 
 	// ---- Listening
 	// Each pickup reads displacement [m] or velocity [m/s] at a site, times gain, into a channel;
@@ -210,6 +212,7 @@ private:
 	std::vector<Joint> joints;
 	std::vector<Pickup> pickups;
 	std::vector<Active> active;
+	std::vector<std::unique_ptr<Exciter>> retired;  // finished exciters, kept alive (see add)
 	std::vector<double> out;
 	std::vector<std::shared_ptr<const acoustics::Radiator>> radiators;
 	std::vector<Mic> mics;

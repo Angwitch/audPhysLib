@@ -167,3 +167,23 @@ TEST(bowed_string_shows_helmholtz_motion) {
 	CHECK_NEAR(stuck / (0.5 * fs), 1.0 - 1.0 / 9.0, 0.03);
 	CHECK_NEAR(peak_near(y, fs, 2 * PI * f0), 2 * PI * f0, 5e-3);
 }
+
+TEST(finished_exciter_stays_valid_and_silent) {
+	// add() returns a reference the player may keep using after the exciter's time is over (a violin
+	// part sets the bow's speed every sample, past the end of the stroke): it must stay a live object,
+	// and setting it must no longer move the string.
+	const double fs = 48000.0, L = 0.33;
+	const strings::String str(L, 6e-4, 60.0, 3e-4, { 2e11, 4e7 });
+	Instrument inst(fs);
+	const auto s = inst.add_part(strings::modal_model(str, strings::Air(), 2 * PI * 12000));
+	auto& bow = inst.add<Bow>(inst.at(s, { L / 9.0 }), 0.1, 0.05, 0.8, 0.3, 0.1, 0.0, 0.1);  // stroke ends at 0.1 s
+	inst.add_pickup(inst.at(s, { L / 2.0 }), Measure::Velocity);
+	for (int k = 0; k < int(0.2 * fs); ++k) inst.step();
+	CHECK(inst.exciters() == 0);
+	double before = 0.0, after = 0.0;
+	for (int k = 0; k < int(0.05 * fs); ++k) { inst.step(); before = std::max(before, std::abs(inst.output())); }
+	bow.set_speed(10.0);  // a live object: no effect on the string any more
+	bow.set_force(10.0);
+	for (int k = 0; k < int(0.05 * fs); ++k) { inst.step(); after = std::max(after, std::abs(inst.output())); }
+	CHECK(after <= before * 1.0001);
+}

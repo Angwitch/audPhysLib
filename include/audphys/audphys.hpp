@@ -1,0 +1,22 @@
+#pragma once
+// Umbrella header: #include "audphys/audphys.hpp" to get the whole library.
+
+#include "acoustics.hpp"
+#include "air.hpp"
+#include "analytic.hpp"
+#include "bars.hpp"
+#include "export.hpp"
+#include "fem.hpp"
+#include "fourier.hpp"
+#include "instrument.hpp"
+#include "linalg.hpp"
+#include "sparse.hpp"
+#include "membranes.hpp"
+#include "modal.hpp"
+#include "oscillators.hpp"
+#include "pipes.hpp"
+#include "plates.hpp"
+#include "room.hpp"
+#include "special.hpp"
+#include "strings.hpp"
+#include "tools.hpp"

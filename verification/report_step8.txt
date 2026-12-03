@@ -1,0 +1,35 @@
+Grand Piano (33-96)
+  note  33    55.00 Hz  found    55.00 Hz (  -0.0 cents)  peak 0.204     13 ms for 1.1 s  modes 64
+  note  54   185.00 Hz  found   185.00 Hz (  -0.0 cents)  peak 0.110     12 ms for 1.1 s  modes 40
+  note  75   622.25 Hz  found   622.25 Hz (  -0.0 cents)  peak 0.181      5 ms for 1.1 s  modes 12
+  note  96  2093.00 Hz  found  2093.00 Hz (  -0.0 cents)  peak 0.149      8 ms for 3.5 s  modes 4
+Classical Guitar (40-83)
+  note  40    82.41 Hz  found    82.41 Hz (  +0.0 cents)  peak 0.260    159 ms for 3.0 s  modes 183
+  note  54   185.00 Hz  found   184.59 Hz (  -3.8 cents)  peak 0.356    160 ms for 3.0 s  modes 129
+  note  68   415.30 Hz  found   416.32 Hz (  +4.2 cents)  peak 0.382    120 ms for 3.0 s  modes 105
+  note  83   987.77 Hz  found   989.77 Hz (  +3.5 cents)  peak 0.543    120 ms for 3.0 s  modes 94
+Marimba (45-96)
+  note  45   110.00 Hz  found   110.01 Hz (  +0.1 cents)  peak 0.090     11 ms for 2.5 s  modes 16
+  note  62   293.66 Hz  found   293.67 Hz (  +0.0 cents)  peak 0.156      5 ms for 1.8 s  modes 9
+  note  79   783.99 Hz  found   784.00 Hz (  +0.0 cents)  peak 0.254      4 ms for 1.8 s  modes 4
+  note  96  2093.00 Hz  found  2093.01 Hz (  +0.0 cents)  peak 0.377      3 ms for 1.8 s  modes 2
+Glockenspiel (79-108)
+  note  79   783.99 Hz  found   783.99 Hz (  +0.0 cents)  peak 0.407      7 ms for 4.0 s  modes 7
+  note  88  1318.51 Hz  found  1318.51 Hz (  +0.0 cents)  peak 0.548      6 ms for 4.0 s  modes 5
+  note  98  2349.32 Hz  found  2349.32 Hz (  -0.0 cents)  peak 0.589      6 ms for 4.0 s  modes 4
+  note 108  4186.01 Hz  found  4186.01 Hz (  -0.0 cents)  peak 0.207      6 ms for 4.0 s  modes 2
+Timpani (38-57)
+  note  38    73.42 Hz  found    73.41 Hz (  -0.1 cents)  peak 0.215    239 ms for 4.0 s  modes 173
+  note  44   103.83 Hz  found   103.82 Hz (  -0.0 cents)  peak 0.170    232 ms for 4.0 s  modes 170
+  note  50   146.83 Hz  found   146.83 Hz (  -0.0 cents)  peak 0.185    162 ms for 4.0 s  modes 116
+  note  57   220.00 Hz  found   219.98 Hz (  -0.2 cents)  peak 0.184     77 ms for 4.0 s  modes 50
+Clarinet (50-84)
+  note  50   146.83 Hz  found   146.83 Hz (  +0.0 cents)  peak 0.131    121 ms for 1.9 s  modes 24
+  note  61   277.18 Hz  found   277.18 Hz (  -0.0 cents)  peak 0.196    114 ms for 1.9 s  modes 13
+  note  72   523.25 Hz  found   523.25 Hz (  -0.0 cents)  peak 0.220    113 ms for 1.9 s  modes 7
+  note  84  1046.50 Hz  found  1046.50 Hz (  +0.0 cents)  peak 0.238    113 ms for 1.9 s  modes 3
+Violin (55-93)
+  note  55   196.00 Hz  found   195.84 Hz (  -1.4 cents)  peak 0.355     32 ms for 2.7 s  modes 72
+  note  67   392.00 Hz  found   391.97 Hz (  -0.1 cents)  peak 0.399     20 ms for 2.7 s  modes 41
+  note  80   830.61 Hz  found   830.64 Hz (  +0.1 cents)  peak 0.297     15 ms for 2.7 s  modes 25
+  note  93  1760.00 Hz  found  1759.17 Hz (  -0.8 cents)  peak 0.403     14 ms for 2.7 s  modes 17

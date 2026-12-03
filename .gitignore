@@ -7,7 +7,6 @@ build/
 *.dylib
 *.dll
 *.exe
-tests/
 .idea/
 *.swp
 .DS_Store
@@ -16,5 +15,4 @@ tests/
 *.gch
 notes/
 *.zip
-*.wav 
-Makefile
+old/

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audPhys Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="daw.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Transport bar -->
+  <header id="transport" class="panel">
+    <div class="brand"><span class="brand-mark">aP</span><span class="brand-name">audPhys<b>Studio</b></span></div>
+    <div class="tbtns">
+      <button class="tb" id="btn-home" title="Return to start (Home)"><svg viewBox="0 0 20 20"><rect x="4" y="5" width="2.5" height="10"/><path d="M16 5v10L7.5 10z"/></svg></button>
+      <button class="tb" id="btn-stop" title="Stop"><svg viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10"/></svg></button>
+      <button class="tb play" id="btn-play" title="Play / pause (Space)"><svg viewBox="0 0 20 20"><path d="M6 4l10 6-10 6z"/></svg></button>
+      <button class="tb loop on" id="btn-loop" title="Cycle (L)"><svg viewBox="0 0 20 20"><path d="M5 8a4 4 0 0 1 4-4h5l-2-2m2 2-2 2M15 12a4 4 0 0 1-4 4H6l2 2m-2-2 2-2" fill="none" stroke-width="1.8"/></svg></button>
+      <button class="tb click" id="btn-click" title="Metronome click"><svg viewBox="0 0 20 20"><path d="M7 17h6l-1.5-12h-3z M10 13l4-8" fill="none" stroke-width="1.6"/></svg></button>
+    </div>
+    <div class="lcd" id="lcd">
+      <div class="lcd-cell"><span class="lcd-label">Bar</span><span class="lcd-big" id="lcd-pos">1. 1. 1</span></div>
+      <div class="lcd-cell"><span class="lcd-label">Time</span><span class="lcd-mid" id="lcd-time">00:00.000</span></div>
+      <div class="lcd-cell"><span class="lcd-label">Tempo</span><input class="lcd-input" id="tempo" type="number" min="40" max="220" value="92" aria-label="Tempo in beats per minute"></div>
+      <div class="lcd-cell"><span class="lcd-label">Sig</span><span class="lcd-mid">4/4</span></div>
+      <div class="lcd-cell lcd-status"><span class="lcd-label">Engine</span><span class="lcd-small" id="lcd-status">booting</span></div>
+    </div>
+    <div class="master-meter" title="Master output"><canvas id="master-meter" width="18" height="40"></canvas></div>
+  </header>
+
+  <!-- Left: media browser -->
+  <aside id="browser" class="panel">
+    <div class="pane-title">Instruments</div>
+    <div id="inst-list"></div>
+    <div class="pane-title">Inspector</div>
+    <div id="inspector"></div>
+  </aside>
+
+  <!-- Arrangement -->
+  <main id="arrange" class="panel">
+    <div class="arr-toolbar">
+      <div class="seg" role="tablist" aria-label="Main view">
+        <button class="segb on" id="view-stage-btn" data-main="stage">Stage</button>
+        <button class="segb" id="view-arrange-btn" data-main="arrange">Arrange</button>
+      </div>
+      <button class="sbtn" id="btn-add-track" title="Add a track for the selected instrument">+ Track</button>
+      <button class="sbtn" id="btn-add-clip" title="New empty 4-bar clip on the selected track at the playhead">+ Clip</button>
+      <button class="sbtn" id="btn-dup-clip" title="Duplicate the selected clip after itself (Ctrl+D)">Duplicate</button>
+      <button class="sbtn" id="btn-del-clip" title="Delete the selected clip (Delete)">Delete</button>
+      <span class="spacer"></span>
+      <label class="zoom" id="zoom-box">Zoom <input type="range" id="zoom" min="36" max="160" value="72"></label>
+      <label class="room-switch" id="room-box"><input type="checkbox" id="room-on" checked> Hear the room</label>
+    </div>
+    <div id="stage">
+      <svg id="stage-svg" aria-label="Floor plan: instruments and the microphone"></svg>
+      <div id="callout" hidden>
+        <section class="co-top"><h3>DAW tooling</h3><div id="co-tooling"></div></section>
+        <section class="co-bottom"><h3 id="co-mod-title">Instrument modifications</h3><div id="co-mods"></div></section>
+      </div>
+      <p id="stage-hint">Drag instruments and the microphone. Click one to open its tools.</p>
+    </div>
+    <div class="arr-body" hidden>
+      <div id="track-heads"></div>
+      <div id="lanes-scroll">
+        <div id="ruler"></div>
+        <div id="lanes"></div>
+        <div id="playhead"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Lower zone -->
+  <section id="dock" class="panel">
+    <nav class="tabs" role="tablist">
+      <button class="tab on" data-tab="roll">Piano Roll</button>
+      <button class="tab" data-tab="device">Instrument</button>
+      <button class="tab" data-tab="mixer">Mixer</button>
+      <button class="tab" data-tab="analyzer">Analyzer</button>
+      <span class="spacer"></span>
+      <span class="dock-info" id="dock-info"></span>
+    </nav>
+    <div class="dock-body">
+      <div class="view on" id="view-roll">
+        <div class="roll-tools">
+          <label>Snap <select id="snap"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="0.125">1/32</option></select></label>
+          <label>Length <select id="newlen"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="2">1/2</option><option value="4">1</option></select></label>
+          <span class="hint">Click to add a note, drag to move, drag its right edge to lengthen, double-click to delete. Drag the bars below to set velocity.</span>
+        </div>
+        <div class="roll-wrap"><canvas id="roll"></canvas></div>
+      </div>
+      <div class="view" id="view-device"></div>
+      <div class="view" id="view-mixer"><div id="mixer"></div></div>
+      <div class="view" id="view-analyzer">
+        <div class="an-grid">
+          <figure class="an-box"><figcaption>Master spectrum <span id="an-peak"></span></figcaption><canvas id="spectrum"></canvas></figure>
+          <figure class="an-box"><figcaption>Modes of <span id="modal-title">the last note played</span></figcaption><canvas id="modal"></canvas><div class="an-legend"><i class="lg a"></i>vibrating element <i class="lg b"></i>body or resonator · height = level, colour = ring time (short <i class="lg grad"></i> long)</div></figure>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer id="status" class="panel">
+    <span id="status-left">Click Play to start the audio engine. Physics computed in your browser by audPhysLib (WebAssembly).</span>
+    <span class="spacer"></span>
+    <span id="status-right">Keys: Space play · A–K audition · Z/X octave</span>
+  </footer>
+</div>
+<script src="daw.js"></script>
+</body>
+</html>

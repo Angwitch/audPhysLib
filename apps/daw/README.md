@@ -1,6 +1,7 @@
 # audPhys Studio (example application)
 
-A small DAW whose instruments are physical models built with audPhysLib. The library is compiled to
+A small DAW whose instruments are physical models built with audPhysLib. The demo song is a string
+quartet (two violins, viola, cello) whose long notes carry vibrato and swells. The library is compiled to
 WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
 
 ```
@@ -25,13 +26,32 @@ opens its callout: DAW tooling on top (name, mute, solo, volume, level, distance
 microphone, its clips, which instrument it is) and the instrument's own modifications below. Clicking the
 microphone opens its settings and the room's (size, wall absorption, reverberation time).
 
-## Choosing and changing instruments
+## Choosing, changing and removing instruments
 
 The list on the left: click an instrument to select it (the panel below it then offers "+ New track" and
 "Use on" the selected track), double-click to add a track, or drag it onto the stage: onto the floor it
 joins there, onto a player (or a track header in the arrangement) it replaces that player's instrument.
 The instrument menu in a player's callout and in the Instrument tab does the same. A swapped track keeps
 its place, facing, clips and mix; notes outside the new instrument's range move by octaves into it.
+
+A track is removed with the × on its header, "Remove" in its callout, or Delete on the stage; Ctrl+Z
+puts the last one back.
+
+**Custom instruments** are named variants of a built-in one: "+ Custom instrument" under the list (a name
+and the instrument it is built on), or "Save as custom…" in the Instrument tab from any track. They are
+listed under Custom, used like the others, and kept in the browser (localStorage). "Save to <name>" in
+the Instrument tab stores a track's changed settings back into its custom instrument (and the other
+tracks using it); × in the list removes one (the tracks keep their sound).
+
+## Playing lines (bowed strings and clarinet)
+
+For instruments that are played continuously, the piano roll has three modes: Notes, Pitch line and
+Dynamics line. A pitch line is drawn over a note (one row = a semitone): vibrato, slides, bends. A
+dynamics line is drawn in the lane below: bow speed and force together for the strings, breath pressure
+for the clarinet. Presets (Vibrato, Slide in, Swell, Fade, Clear) apply to the selected note, or to the
+whole clip. The engine follows the lines as the note plays: the string's or bore's modes are rescaled
+every 32 samples (`ModalBank::set_frequency_scale` through `Instrument::retune`), so a slide is a real
+change of stopped length while the bow keeps driving the string.
 
 ## Modifying instruments
 
@@ -47,7 +67,7 @@ instrument maker would, so every note still sounds at its pitch:
 | Glockenspiel | bar metal (steel / aluminium / brass), thickness, width | root search on length, per note and build |
 | Timpani | drum size, kettle volume, head weight | the drum is designed in the browser: tension root search over the air-loaded modes, then each mode's sound at the microphones (a few seconds per note, the first time) |
 | Clarinet | bore radius, reed strength | bore length solved, then two secant steps on the frequency actually played |
-| Violin | string tension, string length, body size | string mass chosen for the open pitch; body size moves every body resonance by 1/size |
+| Violin, viola, cello | string tension, string length, body size | string mass chosen for the open pitch, then each note is bowed once, measured and corrected (a player's intonation: a bowed string sounds a little flat, most on low strings); body size moves every body resonance by 1/size |
 
 `verification/report_builds.txt` has the check: every control at both ends of its range (and every choice),
 pitch measured at four notes per instrument.
@@ -85,12 +105,15 @@ wall sends its bright sound to the microphone by way of that wall. The floor pla
 | Glockenspiel, G5-C8 | metal bars, exact free-free Timoshenko modes | root search on length |
 | Timpani, D2-A3 | air-loaded heads (both faces) with a kettle air spring; overhead microphones | root search on tension: the (1,1) mode is the note |
 | Clarinet, D3-C6 | quasi-static reed on a cylindrical bore (impedance peaks as modes); microphone at 1 m | bore length per note, then two secant steps on the frequency actually played |
-| Violin, G3-A6 | bowed strings (stick-slip friction) driving a body of measured-mobility resonances | string choice and fingered length |
+| Violin, G3-A6 | bowed strings (stick-slip friction) driving a body of measured-mobility resonances | string choice and fingered length, then measured intonation |
+| Viola, C3-D6 | the violin's physics on a 380 mm length, strings C G D A, a body 17% larger | as the violin |
+| Cello, C2-D5 | 690 mm strings C G D A, the body's resonances 2.6 times lower, twice the bow force (heavy strings) | as the violin |
 
 `render_check` output (pitch found in the rendered sound, per instrument) is in
 `verification/report_builds.txt` (the earlier `report_step8.txt` is the Step 8 record): within 0.2 cents
-for piano, marimba, glockenspiel, timpani and clarinet, 1.5 cents for violin, and 0.7 cents for every note
-of the guitar. (Step 8's guitar tuned only the open strings, which left some fretted notes, B2 on the A
+for piano, marimba, glockenspiel, timpani and clarinet, 1.5 cents for violin and viola, 2.5 cents for the
+cello's lowest notes, and 0.7 cents for every note of the guitar; slides on the pitch line land within
+0.7 cents. (Step 8's guitar tuned only the open strings, which left some fretted notes, B2 on the A
 string worst, up to 60 cents sharp; each note is now tuned on its own.)
 
 ## Build

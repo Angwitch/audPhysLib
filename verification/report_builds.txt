@@ -1,18 +1,18 @@
-# audPhys Studio: instrument construction check
+# audPhys Studio: instrument checks
 # daw_render_check (defaults)
 Grand Piano (33-96)
-  note  33    55.00 Hz  found    55.00 Hz (  -0.0 cents)  peak 0.204     13 ms for 1.1 s
-  note  54   185.00 Hz  found   185.00 Hz (  -0.0 cents)  peak 0.110     12 ms for 1.1 s
+  note  33    55.00 Hz  found    55.00 Hz (  -0.0 cents)  peak 0.204     20 ms for 1.1 s
+  note  54   185.00 Hz  found   185.00 Hz (  -0.0 cents)  peak 0.110     19 ms for 1.1 s
   note  75   622.25 Hz  found   622.25 Hz (  -0.0 cents)  peak 0.181      5 ms for 1.1 s
   note  96  2093.00 Hz  found  2093.00 Hz (  -0.0 cents)  peak 0.149      8 ms for 3.5 s
 Classical Guitar (40-83)
-  note  40    82.41 Hz  found    82.41 Hz (  +0.0 cents)  peak 0.260    214 ms for 3.0 s
-  note  54   185.00 Hz  found   185.00 Hz (  +0.0 cents)  peak 0.374    246 ms for 3.0 s
+  note  40    82.41 Hz  found    82.41 Hz (  +0.0 cents)  peak 0.260    205 ms for 3.0 s
+  note  54   185.00 Hz  found   185.00 Hz (  +0.0 cents)  peak 0.374    169 ms for 3.0 s
   note  68   415.30 Hz  found   415.29 Hz (  -0.0 cents)  peak 0.364    161 ms for 3.0 s
-  note  83   987.77 Hz  found   987.82 Hz (  +0.1 cents)  peak 0.542    157 ms for 3.0 s
+  note  83   987.77 Hz  found   987.82 Hz (  +0.1 cents)  peak 0.542    156 ms for 3.0 s
 Marimba (45-96)
   note  45   110.00 Hz  found   110.01 Hz (  +0.1 cents)  peak 0.090     12 ms for 2.5 s
-  note  62   293.66 Hz  found   293.67 Hz (  +0.0 cents)  peak 0.156      6 ms for 1.8 s
+  note  62   293.66 Hz  found   293.67 Hz (  +0.0 cents)  peak 0.156      5 ms for 1.8 s
   note  79   783.99 Hz  found   784.00 Hz (  +0.0 cents)  peak 0.254      4 ms for 1.8 s
   note  96  2093.00 Hz  found  2093.01 Hz (  +0.0 cents)  peak 0.377      3 ms for 1.8 s
 Glockenspiel (79-108)
@@ -21,23 +21,40 @@ Glockenspiel (79-108)
   note  98  2349.32 Hz  found  2349.32 Hz (  -0.0 cents)  peak 0.589      7 ms for 4.0 s
   note 108  4186.01 Hz  found  4186.01 Hz (  -0.0 cents)  peak 0.207      7 ms for 4.0 s
 Timpani (38-57)
-  note  38    73.42 Hz  found    73.41 Hz (  -0.1 cents)  peak 0.215    237 ms for 4.0 s
-  note  44   103.83 Hz  found   103.82 Hz (  -0.0 cents)  peak 0.170    233 ms for 4.0 s
-  note  50   146.83 Hz  found   146.83 Hz (  -0.0 cents)  peak 0.185    161 ms for 4.0 s
-  note  57   220.00 Hz  found   219.98 Hz (  -0.2 cents)  peak 0.184     85 ms for 4.0 s
+  note  38    73.42 Hz  found    73.41 Hz (  -0.1 cents)  peak 0.215    231 ms for 4.0 s
+  note  44   103.83 Hz  found   103.82 Hz (  -0.0 cents)  peak 0.170    227 ms for 4.0 s
+  note  50   146.83 Hz  found   146.83 Hz (  -0.0 cents)  peak 0.185    169 ms for 4.0 s
+  note  57   220.00 Hz  found   219.98 Hz (  -0.2 cents)  peak 0.184     98 ms for 4.0 s
 Clarinet (50-84)
-  note  50   146.83 Hz  found   146.83 Hz (  +0.0 cents)  peak 0.131    129 ms for 1.9 s
-  note  61   277.18 Hz  found   277.18 Hz (  -0.0 cents)  peak 0.196    153 ms for 1.9 s
-  note  72   523.25 Hz  found   523.25 Hz (  -0.0 cents)  peak 0.220    115 ms for 1.9 s
-  note  84  1046.50 Hz  found  1046.50 Hz (  +0.0 cents)  peak 0.238    114 ms for 1.9 s
+  note  50   146.83 Hz  found   146.83 Hz (  +0.0 cents)  peak 0.131    121 ms for 1.9 s
+  note  61   277.18 Hz  found   277.18 Hz (  -0.0 cents)  peak 0.196    115 ms for 1.9 s
+  note  72   523.25 Hz  found   523.25 Hz (  -0.0 cents)  peak 0.220    113 ms for 1.9 s
+  note  84  1046.50 Hz  found  1046.50 Hz (  +0.0 cents)  peak 0.238    113 ms for 1.9 s
 Violin (55-93)
-  note  55   196.00 Hz  found   195.84 Hz (  -1.4 cents)  peak 0.355     55 ms for 2.7 s
-  note  67   392.00 Hz  found   391.97 Hz (  -0.1 cents)  peak 0.399     33 ms for 2.7 s
-  note  80   830.61 Hz  found   830.64 Hz (  +0.1 cents)  peak 0.297     15 ms for 2.7 s
-  note  93  1760.00 Hz  found  1759.17 Hz (  -0.8 cents)  peak 0.403     12 ms for 2.7 s
+  note  55   196.00 Hz  found   196.07 Hz (  +0.6 cents)  peak 0.389    220 ms for 2.7 s
+  note  67   392.00 Hz  found   391.97 Hz (  -0.1 cents)  peak 0.389    101 ms for 2.7 s
+  note  80   830.61 Hz  found   830.63 Hz (  +0.1 cents)  peak 0.278     90 ms for 2.7 s
+  note  93  1760.00 Hz  found  1759.88 Hz (  -0.1 cents)  peak 0.398    154 ms for 2.7 s
+Viola (48-86)
+  note  48   130.81 Hz  found   130.77 Hz (  -0.5 cents)  peak 0.378    250 ms for 2.7 s
+  note  60   261.63 Hz  found   261.61 Hz (  -0.1 cents)  peak 0.540    198 ms for 2.7 s
+  note  73   554.37 Hz  found   554.36 Hz (  -0.0 cents)  peak 0.317     94 ms for 2.7 s
+  note  86  1174.66 Hz  found  1174.55 Hz (  -0.2 cents)  peak 0.351    183 ms for 2.7 s
+Cello (36-74)
+  note  36    65.41 Hz  found    65.50 Hz (  +2.5 cents)  peak 0.623    366 ms for 2.7 s
+  note  48   130.81 Hz  found   130.71 Hz (  -1.3 cents)  peak 0.538    251 ms for 2.7 s
+  note  61   277.18 Hz  found   277.16 Hz (  -0.2 cents)  peak 0.203    146 ms for 2.7 s
+  note  74   587.33 Hz  found   587.36 Hz (  +0.1 cents)  peak 0.314    161 ms for 2.7 s
 
 # daw_render_check guitar-frets (every note of the default guitar, cents)
 40 +0.00  41 +0.03  42 +0.06  43 +0.16  44 +0.06  45 +0.07  46 +0.63  47 -0.04  48 -0.14  49 -0.05  50 +0.00  51 -0.01  52 -0.00  53 +0.00  54 +0.00  55 -0.00  56 +0.02  57 +0.07  58 +0.00  59 +0.13  60 -0.05  61 -0.07  62 -0.00  63 +0.04  64 +0.00  65 -0.45  66 -0.02  67 +0.01  68 -0.04  69 +0.04  70 +0.04  71 -0.03  72 -0.02  73 +0.18  74 -0.05  75 -0.13  76 +0.00  77 +0.03  78 +0.01  79 -0.15  80 +0.01  81 -0.00  82 +0.06  83 +0.10  worst 0.63 cents  
+
+# daw_render_check expression (pitch and dynamics lines)
+instrument       note  slide lands   vibrato centre   crescendo (late / early level)
+Clarinet           61     +0.0 ct       -0.1 ct          1.48
+Violin             67     +0.0 ct       +0.0 ct          1.86
+Viola              60     +0.2 ct       +0.3 ct          1.58
+Cello              48     -0.7 ct       -1.0 ct          3.60
 
 # daw_render_check builds (each construction control at its limits; pitch at four notes)
 Grand Piano       String length        0.6:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
@@ -74,10 +91,22 @@ Clarinet          Bore radius          6.5:   50   -0.0 ct   61   -0.0 ct   72  
 Clarinet          Bore radius          8.5:   50   +0.0 ct   61   -0.0 ct   72   +0.0 ct   84   +0.0 ct
 Clarinet          Reed strength        0.7:   50   +0.0 ct   61   -0.0 ct   72   -0.0 ct   84   +0.0 ct
 Clarinet          Reed strength        1.4:   50   +0.0 ct   61   -0.0 ct   72   -0.0 ct   84   +0.0 ct
-Violin            String tension       0.8:   55   -1.7 ct   67   -0.2 ct   80   +0.1 ct   93   -0.8 ct
-Violin            String tension       1.2:   55   -1.4 ct   67   -0.1 ct   80   +0.0 ct   93   -0.8 ct
-Violin            String length       0.31:   55   -1.3 ct   67   -0.1 ct   80   +0.0 ct   93   -0.8 ct
-Violin            String length       0.36:   55   -1.7 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
-Violin            Body size           0.85:   55   -1.4 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
-Violin            Body size           1.25:   55   -1.3 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
-worst 1.7 cents
+Violin            String tension       0.8:   55   +0.9 ct   67   -0.1 ct   80   +0.1 ct   93   -0.1 ct
+Violin            String tension       1.2:   55   -0.7 ct   67   -0.1 ct   80   +0.1 ct   93   -0.1 ct
+Violin            String length       0.31:   55   -0.3 ct   67   -0.1 ct   80   +0.0 ct   93   -0.0 ct
+Violin            String length       0.36:   55   -1.0 ct   67   -0.1 ct   80   +0.1 ct   93   -0.1 ct
+Violin            Body size           0.85:   55   -0.3 ct   67   -0.1 ct   80   +0.1 ct   93   -0.0 ct
+Violin            Body size           1.25:   55   -0.5 ct   67   -0.1 ct   80   +0.1 ct   93   -0.0 ct
+Viola             String tension       0.8:   48   -0.5 ct   60   +0.4 ct   73   +0.0 ct   86   -0.2 ct
+Viola             String tension       1.2:   48   -0.5 ct   60   +0.3 ct   73   -0.0 ct   86   -0.2 ct
+Viola             String length       0.36:   48   -0.7 ct   60   -0.6 ct   73   -0.0 ct   86   -0.2 ct
+Viola             String length       0.41:   48   -0.7 ct   60   +0.4 ct   73   -0.1 ct   86   -0.2 ct
+Viola             Body size           0.85:   48   -0.6 ct   60   -0.2 ct   73   -0.0 ct   86   -0.2 ct
+Viola             Body size           1.25:   48   -0.1 ct   60   -0.1 ct   73   -0.0 ct   86   -0.2 ct
+Cello             String tension       0.8:   36   +1.3 ct   48   +0.4 ct   61   +0.1 ct   74   +0.1 ct
+Cello             String tension       1.2:   36   +5.3 ct   48   +0.2 ct   61   -0.1 ct   74   +0.6 ct
+Cello             String length       0.65:   36   +1.4 ct   48   +0.6 ct   61   -0.0 ct   74   +0.1 ct
+Cello             String length       0.72:   36   +1.4 ct   48   -1.4 ct   61   -0.1 ct   74   +0.1 ct
+Cello             Body size           0.85:   36   +3.2 ct   48   +2.4 ct   61   -0.2 ct   74   -0.2 ct
+Cello             Body size           1.25:   36   -0.5 ct   48   +0.0 ct   61   -0.2 ct   74   +0.1 ct
+worst 5.3 cents

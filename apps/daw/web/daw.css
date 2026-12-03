@@ -267,3 +267,27 @@ button,select,input{font:inherit;color:inherit}
 #view-device{overflow:auto}
 .device .controls{flex-direction:row;flex-wrap:wrap;align-items:stretch;margin:0 8px 8px}
 .device .ctl-group{flex:1 1 auto}
+
+/* ---- simplified panels, custom instruments, lines ---- */
+[hidden]{display:none !important}
+.device{grid-template-columns:minmax(0,1fr)}
+.rack-title{align-items:center;flex-wrap:wrap}
+.rack-title .spacer{flex:1}
+.save-as{display:inline-flex;gap:4px;align-items:center}
+.text-in{background:var(--well-2);color:var(--ink);border:1px solid #000;border-radius:3px;height:26px;padding:0 6px;font:13px Tahoma,Verdana,sans-serif;min-width:0}
+.pick .text-in{width:100%;margin-bottom:6px}
+.mini-label{display:block;font-size:11px;color:var(--ink-faint);margin:2px 0}
+.inst{position:relative}
+.inst-x{border:0;background:none;color:var(--ink-faint);cursor:pointer;padding:0 4px;font-size:14px;line-height:1}
+.inst-x:hover{color:#fff}
+.inst-x.armed{color:#ff9b8f;font-size:11px}
+.inst-sep{font-size:10px;color:var(--ink-faint);padding:6px 8px 2px;text-transform:uppercase;letter-spacing:.08em}
+.inst-add{display:block;width:calc(100% - 16px);margin:6px 8px 8px;height:26px;border:1px dashed #5a5e66;border-radius:3px;background:none;color:var(--ink-dim);cursor:pointer}
+.inst-add:hover{color:#fff;border-color:#8a8f98}
+.ms.x{color:#c9ccd2}
+.ms.x:hover{background:linear-gradient(#8a3d38,#6c2e2a);color:#fff}
+#line-tools{display:inline-flex;gap:3px}
+#roll-mode{margin-right:2px}
+.strip>*{flex-shrink:0}
+.strip .fader-row{flex:1 1 auto;min-height:48px}
+.strip .sname{min-height:18px;line-height:14px}

@@ -60,7 +60,7 @@
         <section class="co-top"><h3>DAW tooling</h3><div id="co-tooling"></div></section>
         <section class="co-bottom"><h3 id="co-mod-title">Instrument modifications</h3><div id="co-mods"></div></section>
       </div>
-      <p id="stage-hint">Drag instruments and the microphone. Click one to open its tools.</p>
+      <p id="stage-hint">Drag players and the microphone; click one for its tools.</p>
     </div>
     <div class="arr-body" hidden>
       <div id="track-heads"></div>
@@ -85,9 +85,13 @@
     <div class="dock-body">
       <div class="view on" id="view-roll">
         <div class="roll-tools">
+          <div class="seg" id="roll-mode" role="tablist" aria-label="What the mouse edits">
+            <button class="segb on" data-mode="notes">Notes</button><button class="segb" data-mode="pitch">Pitch line</button><button class="segb" data-mode="dyn">Dynamics line</button>
+          </div>
           <label>Snap <select id="snap"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="0.125">1/32</option></select></label>
           <label>Length <select id="newlen"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="2">1/2</option><option value="4">1</option></select></label>
-          <span class="hint">Click to add a note, drag to move, drag its right edge to lengthen, double-click to delete. Drag the bars below to set velocity.</span>
+          <span id="line-tools"><button class="sbtn" data-preset="vibrato">Vibrato</button><button class="sbtn" data-preset="slide">Slide in</button><button class="sbtn" data-preset="swell">Swell</button><button class="sbtn" data-preset="fade">Fade</button><button class="sbtn" data-preset="clear">Clear</button></span>
+          <span class="hint" id="roll-hint"></span>
         </div>
         <div class="roll-wrap"><canvas id="roll"></canvas></div>
       </div>

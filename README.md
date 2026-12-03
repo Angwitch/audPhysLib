@@ -66,7 +66,7 @@ drum.add_microphone(mic, 0);
 
 | Header            | Contents                                                                                                                                                                                                                                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `modal.hpp`       | ModalModel and ModalBank                                                                                                                                                                                                                                                                                                                          |
+| `modal.hpp`       | ModalModel and ModalBank (pitch glides while sounding)                                                                                                                                                                                                                                                                                            |
 | `instrument.hpp`  | Instrument, Mallet, Hammer, Bow, Reed and connections, pickups, radiators and microphones                                                                                                                                                                                                                                                         |
 | `acoustics.hpp`   | Sound in air: plane / spherical waves, SPL, baffled piston and pulsating sphere, modal radiation impedance, radiators. Microphone: pattern, proximity effect, diaphragm, sensitivity, self-noise, clipping,                                                                                                                                       |
 | `room.hpp`        | Rectangular rooms: image-source impulse responses to microphone capsules with first-order patterns, Eyring/Sabine reverberation time, statistical late tail, directional sources.                                                                                                                                                                 |
@@ -91,6 +91,7 @@ drum.add_microphone(mic, 0);
 timpani, clarinet, violin) are designed from the library and compiled to WebAssembly: notes are computed
 in the browser. Its stage view places the players and a stereo microphone in a room; each track reaches
 the microphone through the room's computed impulse response. A track's instrument can be swapped, and each
-instrument rebuilt (materials and sizes) while staying in tune. See apps/daw/README.md.
+instrument rebuilt (materials and sizes) while staying in tune. The demo is a string quartet; bowed and blown
+notes follow pitch and dynamics lines drawn over them. See apps/daw/README.md.
 
 # 

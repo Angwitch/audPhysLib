@@ -74,6 +74,29 @@ int main(int argc, char** argv) {
 		std::printf("worst %.1f cents\n", worst);
 		return 0;
 	}
+	if (only == "expression") {  // pitch and dynamics lines: a one-semitone slide lands in tune; a crescendo grows
+		std::printf("instrument       note  slide lands   vibrato centre   crescendo (late / early level)\n");
+		for (std::size_t i = 0; i < cat.size(); ++i) {
+			const auto& info = cat[i];
+			if (!info.expressive) continue;
+			const int n = info.lowest + (info.highest - info.lowest) / 3;
+			const double f0 = 440.0 * std::pow(2.0, (n - 69) / 12.0), f1 = f0 * std::pow(2.0, 1.0 / 12.0);
+			daw::Expression slide, vib, swell;
+			slide.pitch = { { 0.6, 0.0 }, { 0.8, 100.0 } };
+			for (int k = 0; k <= 200; ++k) { const double t = 0.4 + 0.01 * k; vib.pitch.push_back({ t, 20.0 * std::sin(2 * M_PI * 5.5 * (t - 0.4)) }); }
+			swell.dynamics = { { 0.0, 0.1 }, { 1.8, 1.0 } };
+			const auto a = daw::render(int(i), n, 0.75, 2.0, nullptr, &slide), b = daw::render(int(i), n, 0.75, 2.0, nullptr, &vib),
+			           c = daw::render(int(i), n, 0.75, 2.0, nullptr, &swell);
+			auto rms = [](const std::vector<float>& y, double t0, double t1) {
+				double e = 0; std::size_t m = 0;
+				for (std::size_t k = std::size_t(t0 * daw::RATE); k < std::size_t(t1 * daw::RATE) && k < y.size(); ++k, ++m) e += double(y[k]) * y[k];
+				return std::sqrt(e / double(std::max<std::size_t>(m, 1)));
+			};
+			std::printf("%-16s %4d   %+6.1f ct     %+6.1f ct          %.2f\n", info.name, n, 1200 * std::log2(pitch_near(a.left, f1, 1.0, 0.9) / f1),
+			            1200 * std::log2(pitch_near(b.left, f0, 0.6, 1.3) / f0), rms(c.left, 1.5, 1.8) / rms(c.left, 0.3, 0.6));
+		}
+		return 0;
+	}
 	if (only == "guitar-frets") {  // every note of the default guitar
 		double worst = 0.0;
 		for (int n = 40; n <= 83; ++n) {

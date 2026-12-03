@@ -8,69 +8,73 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const noteName = (p) => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 const isBlack = (p) => [1, 3, 6, 8, 10].includes(p % 12);
-const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f' };
+const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a' };
 const BPB = 4;  // beats per bar
+const SONG_KEY = 'audphys-studio-song-v2';  // v2: the string quartet demo (older saved songs are left alone)
 let uid = 1;
 
 // ================================================================================================
-// Demo song: A minor, 16 bars. Every instrument plays from bar 1, 5, 9 or 13.
+// Demo song: a string quartet in A minor, 16 bars at 72 BPM. Long notes carry vibrato and swells
+// (pitch and dynamics lines), which the bowed strings follow as they play.
 // ================================================================================================
-const CH = {
-  Am: { root: 45, tones: [57, 60, 64] }, F: { root: 41, tones: [57, 60, 65] }, C: { root: 48, tones: [55, 60, 64] },
-  G: { root: 43, tones: [55, 59, 62] }, E: { root: 40, tones: [56, 59, 64] }, Em: { root: 40, tones: [55, 59, 64] },
-};
-const PROG = ['Am', 'F', 'C', 'G', 'Am', 'F', 'C', 'E', 'F', 'G', 'Em', 'Am', 'F', 'G', 'E', 'Am'];
-const N = (p, s, d, v = 0.75) => ({ p, s, d, v });
+const N = (p, s, d, v = 0.7) => ({ p, s, d, v });
+const DEMO_TEMPO = 72;
+// Expression presets, stored in beats from the note's start (spb: seconds per beat)
+function vibratoLine(d, spb, depth = 16, rate = 5.4) {
+  const dur = d * spb, start = Math.min(0.35, 0.3 * dur), ramp = 0.35;
+  if (dur < 0.5) return [];
+  const step = Math.max(1 / 40, dur / 220), pts = [[0, 0], [start / spb, 0]];
+  for (let t = start + step; t <= dur + 1e-9; t += step) {
+    const a = depth * Math.min(1, (t - start) / ramp);
+    pts.push([t / spb, Math.round(10 * a * Math.sin(2 * Math.PI * rate * (t - start))) / 10]);
+  }
+  return pts;
+}
+const swellLine = (d, lo = 0.35, hi = 0.85) => [[0, lo], [d * 0.55, hi], [d, lo + 0.1]];
+const slideLine = (spb, cents = -100, time = 0.14) => [[0, cents], [time / spb, 0]];
 
 function demoSong() {
+  const spb = 60 / DEMO_TEMPO;
   const clip = (bar, len, name, notes) => ({ id: uid++, bar, len, name, notes });
-  const bars = (from, to, f) => { const out = []; for (let b = from; b < to; b++) out.push(...f(CH[PROG[b]], b - from).map((n) => ({ ...n, s: n.s + BPB * (b - from) }))); return out; };
-  // piano: bass on 1, chord on 1 and 3 (and a lighter push on the "and" of 2)
-  const piano = bars(0, 16, (c) => [N(c.root + 12, 0, 1.9, 0.62), ...c.tones.map((t) => N(t, 0, 1.4, 0.5)), ...c.tones.map((t) => N(t, 2, 1.8, 0.44)), N(c.tones[2] + 12, 1.5, 0.5, 0.36)]);
-  // guitar: travis-style eighths, p-i-m-a
-  const pat = [0, 2, 1, 3, 0, 2, 1, 3];
-  const guitar = (from, to) => bars(from, to, (c) => pat.map((k, i) => {
-    const bass = c.root >= 40 ? c.root : c.root + 12;
-    const voice = [bass, c.tones[0] + 12, c.tones[1] + 12, c.tones[2] + 12];
-    return N(voice[k], i * 0.5, k === 0 ? 1.0 : 0.5, k === 0 ? 0.62 : 0.5);
-  }));
-  const melody = [
-    [N(76, 0, 1), N(72, 1, 0.5), N(74, 1.5, 0.5), N(76, 2, 1), N(81, 3, 1)],
-    [N(79, 0, 1.5), N(77, 1.5, 0.5), N(76, 2, 1), N(72, 3, 1)],
-    [N(74, 0, 1), N(76, 1, 1), N(79, 2, 1.5), N(76, 3.5, 0.5)],
-    [N(74, 0, 1), N(71, 1, 1), N(68, 2, 1), N(71, 3, 1)],
-    [N(69, 0, 1), N(72, 1, 1), N(77, 2, 1), N(76, 3, 1)],
-    [N(74, 0, 1.5), N(71, 1.5, 0.5), N(67, 2, 1), N(74, 3, 1)],
-    [N(76, 0, 1), N(79, 1, 1), N(83, 2, 1), N(79, 3, 1)],
-    [N(81, 0, 2), N(76, 2, 1), N(72, 3, 1)],
-  ];
-  const seq = (rows, shift = 0, vel = null) => rows.flatMap((r, b) => r.map((n) => N(n.p + shift, n.s + 4 * b, n.d, vel ?? (0.6 + 0.25 * ((n.s % 2) === 0)))));
-  const timp = bars(4, 16, (c, i) => {
-    const r = c.root >= 38 ? c.root : c.root + 12;
-    const out = [N(r, 0, 1, 0.7)];
-    if (i % 4 === 3) out.push(N(r, 3, 0.25, 0.45), N(r, 3.25, 0.25, 0.5), N(r, 3.5, 0.25, 0.55), N(r, 3.75, 0.25, 0.62));
-    else out.push(N(r, 2, 1, 0.4));
+  // one voice: rows of [pitch, beats] per bar, laid end to end; long notes get vibrato, the longest a swell
+  const voice = (bars, depth, swells) => {
+    const out = []; let beat = 0;
+    bars.forEach((row) => row.forEach(([p, d, extra]) => {
+      const n = N(p, beat, d, 0.62);
+      const x = {};
+      if (d >= 2) x.p = vibratoLine(d, spb, depth);
+      if (d >= 2 && swells) x.d = swellLine(d);
+      if (extra === 'slide') x.p = [...slideLine(spb), ...(x.p || []).filter(([b]) => b > 0.2 / spb)];
+      if (x.p || x.d) n.x = x;
+      out.push(n); beat += d;
+    }));
     return out;
-  });
-  const clar = [[N(69, 0, 4)], [N(71, 0, 2), N(74, 2, 2)], [N(76, 0, 4)], [N(72, 0, 3), N(71, 3, 1)], [N(69, 0, 2), N(72, 2, 2)], [N(74, 0, 4)], [N(71, 0, 2), N(68, 2, 2)], [N(69, 0, 4)]];
-  const vln = [[N(77, 0, 4)], [N(79, 0, 4)], [N(79, 0, 2), N(83, 2, 2)], [N(81, 0, 4)], [N(84, 0, 4)], [N(83, 0, 2), N(86, 2, 2)], [N(80, 0, 4)], [N(81, 0, 4)]];
-  const glock = [
-    [N(81, 0, 1), N(84, 1, 1), N(89, 2, 1), N(88, 3, 1)], [N(86, 0, 1.5), N(83, 1.5, 0.5), N(79, 2, 1), N(86, 3, 1)],
-    [N(88, 0, 1), N(91, 1, 1), N(95, 2, 1), N(91, 3, 1)], [N(93, 0, 2), N(88, 2, 1), N(84, 3, 1)]];
-  const track = (name, inst, vol, pan, clips) => ({ id: uid++, name, inst, vol, pan, mute: false, solo: false, params: null, clips });
+  };
+  const vln1 = voice([
+    [[76, 2], [74, 1], [72, 1]], [[72, 2], [69, 2]], [[67, 2], [72, 2]], [[71, 4]],
+    [[76, 2], [77, 1], [76, 1]], [[74, 2], [72, 2]], [[72, 1], [74, 1], [76, 2]], [[76, 2], [74, 1], [71, 1]],
+    [[72, 4]], [[74, 2], [71, 2]], [[71, 2], [79, 2, 'slide']], [[76, 4]],
+    [[77, 2], [76, 1], [74, 1]], [[74, 2], [71, 2]], [[71, 2], [68, 2]], [[69, 4]]], 18, true);
+  const vln2 = voice([
+    [[64, 4]], [[65, 4]], [[64, 4]], [[62, 4]], [[64, 4]], [[65, 4]], [[67, 4]], [[68, 4]],
+    [[65, 2], [69, 2]], [[67, 2], [71, 2]], [[67, 4]], [[64, 2], [69, 2]], [[69, 2], [65, 2]], [[67, 2], [62, 2]], [[68, 2], [64, 2]], [[64, 4]]], 12, true);
+  const viola = voice([
+    [[57, 4]], [[57, 4]], [[55, 4]], [[55, 4]], [[57, 4]], [[60, 4]], [[60, 4]], [[59, 4]],
+    [[57, 4]], [[59, 4]], [[59, 2], [55, 2]], [[60, 4]], [[60, 4]], [[62, 2], [59, 2]], [[59, 4]], [[57, 4]]], 12, false);
+  const cello = voice([
+    [[45, 4]], [[41, 4]], [[48, 4]], [[43, 4]], [[45, 2], [52, 2]], [[41, 2], [48, 2]], [[48, 2], [43, 2]], [[40, 2], [47, 2]],
+    [[41, 4]], [[43, 4]], [[40, 4]], [[45, 2], [40, 2]], [[41, 2], [45, 2]], [[43, 2], [38, 2]], [[40, 4]], [[45, 4]]], 10, false);
+  const track = (name, inst, vol, pan, notes, pos) => ({ id: uid++, name, inst, vol, pan, mute: false, solo: false, params: null, clips: [clip(0, 16, 'Quartet', notes)], pos });
   const song = {
-    tempo: 92, bars: 18, loop: [0, 16], stage: defaultStage(),
+    tempo: DEMO_TEMPO, bars: 18, loop: [0, 16], stage: defaultStage(),
     tracks: [
-      track('Piano', 'piano', -4, -0.15, [clip(0, 8, 'Comp', piano.filter((n) => n.s < 32)), clip(8, 8, 'Comp', piano.filter((n) => n.s >= 32).map((n) => ({ ...n, s: n.s - 32 })))]),
-      track('Guitar', 'guitar', -3, 0.3, [clip(0, 8, 'Picking', guitar(0, 8)), clip(12, 4, 'Picking', guitar(12, 16))]),
-      track('Marimba', 'marimba', -2, -0.35, [clip(4, 8, 'Melody', seq(melody))]),
-      track('Glockenspiel', 'glock', -10, 0.45, [clip(12, 4, 'Sparkle', seq(glock, 0, 0.55))]),
-      track('Timpani', 'timpani', -3, 0, [clip(4, 12, 'Roots', timp)]),
-      track('Clarinet', 'clarinet', -5, 0.2, [clip(8, 8, 'Long tones', seq(clar, 0, 0.7))]),
-      track('Violin', 'violin', -7, -0.25, [clip(8, 8, 'Line', seq(vln, 0, 0.6))]),
+      track('Violin I', 'violin', -5, -0.45, vln1, { x: 3.7, y: 4.9 }),
+      track('Violin II', 'violin', -8, -0.15, vln2, { x: 4.9, y: 3.5 }),
+      track('Viola', 'viola', -7, 0.15, viola, { x: 7.1, y: 3.5 }),
+      track('Cello', 'cello', -6, 0.45, cello, { x: 8.3, y: 4.9 }),
     ],
   };
-  song.tracks.forEach((t, i) => { t.pos = arcPosition(song.stage, i, song.tracks.length); t.facing = faceMic(song.stage, t.pos); });
+  song.tracks.forEach((t) => { t.facing = faceMic(song.stage, t.pos); });
   return song;
 }
 // A small recording hall, the microphone in the middle facing the players, who stand in an arc
@@ -126,6 +130,7 @@ const engine = {
         try {
           if (m.type === 'render') {
             new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+            new Float64Array(mem.buffer, ex.daw_curve(), m.curve.length).set(m.curve);
             const f = ex.daw_render(m.inst, m.note, m.vel, m.hold);
             fake.onmessage({ data: { type: 'done', id: m.id, L: new Float32Array(mem.buffer, ex.daw_left(), f).slice(), R: new Float32Array(mem.buffer, ex.daw_right(), f).slice() } });
           } else if (m.type === 'room') {
@@ -185,10 +190,10 @@ const engine = {
       w.postMessage(job.msg);
     }
   },
-  key(inst, note, vel, hold, params) { return `${inst}|${note}|${vel}|${hold}|${params.join(',')}`; },
+  key(spec) { return `${spec.inst}|${spec.note}|${spec.vel}|${spec.hold}|${spec.params.join(',')}|${spec.curve.join(',')}`; },
   // Ask for a note; cb(item) when ready (now, if cached). pri: lower runs first.
   request(spec, pri, cb) {
-    const k = this.key(spec.inst, spec.note, spec.vel, spec.hold, spec.params);
+    const k = this.key(spec);
     const hit = this.cache.get(k);
     if (hit) { cb && cb(hit); return k; }
     if (this.pending.has(k)) {
@@ -198,7 +203,7 @@ const engine = {
       return k;
     }
     this.pending.set(k, cb ? [cb] : []);
-    this.queue.push({ key: k, pri, msg: { type: 'render', inst: this.byId[spec.inst].index, note: spec.note, vel: spec.vel, hold: spec.hold, params: spec.params } });
+    this.queue.push({ key: k, pri, msg: { type: 'render', inst: this.byId[spec.inst].index, note: spec.note, vel: spec.vel, hold: spec.hold, params: spec.params, curve: spec.curve } });
     this.pump();
     return k;
   },
@@ -219,6 +224,14 @@ function fold(p, info) {
   while (p > info.highest) p -= 12;
   return clamp(p, info.lowest, info.highest);
 }
+// A note's pitch and dynamics lines as the engine takes them: [n, t, cents, ..., m, t, level, ...] in
+// seconds from the note's start (only for instruments that follow them)
+function curveOf(note, info, spb) {
+  const x = info.expressive && note.x;
+  const pts = (list, k) => (list || []).slice(0, 256).flatMap(([b, v]) => [Math.round(b * spb * 1e4) / 1e4, Math.round(v * k) / k]);
+  const p = x ? pts(x.p, 10) : [], d = x ? pts(x.d, 1000) : [];
+  return [p.length / 2, ...p, d.length / 2, ...d];
+}
 // Note -> render spec: velocity and hold are quantized so that repeated notes share one rendering
 function specFor(track, note) {
   const info = engine.byId[track.inst];
@@ -227,7 +240,7 @@ function specFor(track, note) {
   const vel = Math.round(clamp(note.v, 0.05, 1) * 20) / 20;
   let hold = 0;
   if (info.sustained || track.inst === 'piano' || track.inst === 'guitar') hold = Math.max(0.0625, Math.round(note.d * spb * 16) / 16);
-  return { inst: track.inst, note: p, vel, hold, params: track.params };
+  return { inst: track.inst, note: p, vel, hold, params: track.params, curve: curveOf(note, info, spb) };
 }
 
 // ================================================================================================
@@ -356,7 +369,7 @@ function schedule() {
         for (const n of c.notes) {
           const b = c.bar * BPB + n.s;
           if (n.s >= c.len * BPB || b < s0 - 1e-9 || b >= s1 - 1e-9) continue;
-          const item = engine.cache.get(engine.key(...Object.values(specFor(t, n))));
+          const item = engine.cache.get(engine.key(specFor(t, n)));
           if (item) startVoice(item, t, Math.max(at(b), ctx.currentTime));
           else { missed++; engine.request(specFor(t, n), -1e6); }
         }
@@ -393,11 +406,30 @@ const track = () => song.tracks[selTrack];
 const clipOf = () => (selClip ? song.tracks.flatMap((t) => t.clips).find((c) => c.id === selClip) : null);
 const trackOfClip = (id) => song.tracks.find((t) => t.clips.some((c) => c.id === id));
 function defaults(inst) { return engine.byId[inst].params.map((p) => p.def); }
+
+// Custom instruments: named variants of a built-in one (its construction and playing settings), kept in
+// this browser and listed under the built-in instruments. A list key is a built-in id or 'custom:<id>'.
+const LIB_KEY = 'audphys-studio-instruments';
+let customs = [];
+try { customs = JSON.parse(localStorage.getItem(LIB_KEY) || '[]'); } catch (e) { customs = []; }
+function saveCustoms() { try { localStorage.setItem(LIB_KEY, JSON.stringify(customs)); } catch (e) { /* private mode */ } }
+const customOf = (key) => (typeof key === 'string' && key.startsWith('custom:') ? customs.find((c) => 'custom:' + c.id === key) : null);
+// What a list key plays: the built-in instrument, its settings, and the name to show
+function resolve(key) {
+  const cu = customOf(key);
+  if (cu && engine.byId[cu.base]) {
+    const d = defaults(cu.base);
+    return { inst: cu.base, name: cu.name, custom: cu.id, params: d.map((v, k) => (k < cu.params.length ? cu.params[k] : v)) };
+  }
+  const info = engine.byId[key] || engine.byId[engine.cat[0].id];
+  return { inst: info.id, name: info.name, custom: null, params: defaults(info.id) };
+}
+const keyOfTrack = (t) => (t.custom && customs.some((c) => c.id === t.custom) ? 'custom:' + t.custom : t.inst);
 function status(msg) { $('#status-left').textContent = msg; }
 let saveTimer = null;
 function changed(renderNeeded = true) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { try { localStorage.setItem('audphys-studio-song', JSON.stringify(song)); } catch (e) { /* private mode */ } }, 400);
+  saveTimer = setTimeout(() => { try { localStorage.setItem(SONG_KEY, JSON.stringify(song)); } catch (e) { /* private mode */ } }, 400);
   if (renderNeeded) prefetch();
 }
 
@@ -416,83 +448,125 @@ function fmtTime(sec) { const m = Math.floor(sec / 60), s = sec - 60 * m; return
 function renderBrowser() {
   const list = $('#inst-list');
   list.innerHTML = '';
-  for (const c of engine.cat) {
-    const row = el('div', 'inst' + (c.id === selInst ? ' on' : ''));
-    row.dataset.inst = c.id;
-    const i = el('i'); i.style.background = COLOR[c.id];
-    row.append(i, el('span', null, c.name), el('small', null, c.family));
-    row.title = `${c.name}: ${noteName(c.lowest)}-${noteName(c.highest)}. Click to select, double-click to add a track, or drag it onto the stage (or onto a player to swap).`;
-    row.draggable = true;
+  const row = (key, name, color, small, removable) => {
+    const r = el('div', 'inst' + (key === selInst ? ' on' : ''));
+    r.dataset.inst = key;
+    const i = el('i'); i.style.background = color;
+    r.append(i, el('span', null, name), el('small', null, small));
+    r.title = `${name}: click to select, double-click to add a track, or drag it onto the stage (onto a player to swap)`;
+    r.draggable = true;
     // selecting only restyles the rows: rebuilding them here would swallow the second click of a double-click
-    row.onclick = () => { selInst = c.id; for (const r of list.children) r.classList.toggle('on', r.dataset.inst === c.id); renderInspector(); };
-    row.ondblclick = () => addTrack(c.id);
-    row.ondragstart = (e) => { selInst = c.id; e.dataTransfer.setData('text/x-audphys-inst', c.id); e.dataTransfer.setData('text/plain', c.name); e.dataTransfer.effectAllowed = 'copy'; };
-    list.append(row);
-  }
+    r.onclick = () => { selInst = key; for (const x of list.querySelectorAll('.inst')) x.classList.toggle('on', x.dataset.inst === key); renderInspector(); };
+    r.ondblclick = () => addTrack(key);
+    r.ondragstart = (e) => { selInst = key; e.dataTransfer.setData('text/x-audphys-inst', key); e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'copy'; };
+    if (removable) {
+      const x = el('button', 'inst-x', '×'); x.title = `Remove ${name} from the list (tracks using it keep their sound)`;
+      x.onclick = (e) => {
+        e.stopPropagation();
+        if (!x.dataset.armed) { x.dataset.armed = '1'; x.textContent = 'Remove?'; x.classList.add('armed'); return; }
+        removeCustom(key);
+      };
+      x.ondblclick = (e) => e.stopPropagation();
+      r.append(x);
+    }
+    list.append(r);
+  };
+  for (const c of engine.cat) row(c.id, c.name, COLOR[c.id], c.family, false);
+  if (customs.length) list.append(el('div', 'inst-sep', 'Custom'));
+  for (const cu of customs) if (engine.byId[cu.base]) row('custom:' + cu.id, cu.name, COLOR[cu.base], engine.byId[cu.base].name, true);
+  const add = el('button', 'inst-add', '+ Custom instrument');
+  add.onclick = () => { customForm = true; renderInspector(); };
+  list.append(add);
   renderInspector();
+}
+let customForm = false;
+function removeCustom(key) {
+  const cu = customOf(key); if (!cu) return;
+  customs = customs.filter((c) => c !== cu); saveCustoms();
+  for (const t of song.tracks) if (t.custom === cu.id) delete t.custom;
+  if (selInst === key) selInst = cu.base;
+  renderBrowser(); renderDock(); changed(false);
+  status(`Removed ${cu.name} from the list; tracks that used it keep its sound.`);
+}
+function createCustom(name, base, params, fromTrack) {
+  const cu = { id: Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), name: name.trim() || engine.byId[base].name, base, params: [...params] };
+  customs.push(cu); saveCustoms();
+  selInst = 'custom:' + cu.id;
+  if (fromTrack) { fromTrack.custom = cu.id; fromTrack.name = cu.name; renderAll(); changed(false); }
+  else addTrack(selInst);
+  renderBrowser();
+  return cu;
 }
 function renderInspector() {
   if (!engine.cat) return;
   const t = track(), box = $('#inspector');
   box.innerHTML = '';
-  // the instrument picked in the list: what it is, and the two things to do with it
-  const pick = engine.byId[selInst];
-  if (pick) {
-    const card = el('div', 'pick');
-    const name = el('div', 'insp-name');
-    const i = el('i'); i.style.background = COLOR[pick.id];
-    name.append(i, el('span', null, pick.name));
-    card.append(name, el('div', 'pick-range', `${pick.family} · ${noteName(pick.lowest)}-${noteName(pick.highest)}`));
+  if (customForm) {
+    const f = el('div', 'pick');
+    f.append(el('div', 'insp-name', 'New custom instrument'));
+    const name = el('input', 'text-in'); name.placeholder = 'Name'; name.value = 'My instrument'; name.setAttribute('aria-label', 'Name of the new instrument');
+    const base = el('select', 'text-in'); base.setAttribute('aria-label', 'Built on');
+    for (const c of engine.cat) { const o = el('option', null, c.name); o.value = c.id; if (c.id === resolve(selInst).inst) o.selected = true; base.append(o); }
     const acts = el('div', 'pick-acts');
-    const add = el('button', 'sbtn', '+ New track'); add.title = `Add a ${pick.name} track and place it on the stage`;
-    add.onclick = () => addTrack(pick.id);
-    acts.append(add);
-    if (t && t.inst !== pick.id) {
-      const sw = el('button', 'sbtn', `Use on “${t.name}”`); sw.title = `Swap ${t.name}'s instrument for the ${pick.name}; its notes, place and mix stay`;
-      sw.onclick = () => changeInstrument(t, pick.id);
-      acts.append(sw);
-    }
-    card.append(acts);
-    box.append(card);
+    const ok = el('button', 'sbtn', 'Create'), no = el('button', 'sbtn', 'Cancel');
+    ok.onclick = () => { customForm = false; createCustom(name.value, base.value, defaults(base.value)); tab = 'device'; renderDock(); status('Shape it in the Instrument tab, then press Save to keep the changes.'); };
+    no.onclick = () => { customForm = false; renderInspector(); };
+    name.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') no.click(); };
+    acts.append(ok, no);
+    f.append(el('label', 'mini-label', 'Built on'), base, el('label', 'mini-label', 'Name'), name, acts);
+    box.append(f);
+    requestAnimationFrame(() => { name.focus(); name.select(); });
+    return;
   }
+  const pick = resolve(selInst), info = engine.byId[pick.inst];
+  const card = el('div', 'pick');
+  const nm = el('div', 'insp-name');
+  const i = el('i'); i.style.background = COLOR[pick.inst];
+  nm.append(i, el('span', null, pick.name));
+  card.append(nm, el('div', 'pick-range', `${pick.custom ? info.name + ' · ' : ''}${noteName(info.lowest)}-${noteName(info.highest)}`));
+  const acts = el('div', 'pick-acts');
+  const add = el('button', 'sbtn', '+ New track'); add.onclick = () => addTrack(selInst);
+  acts.append(add);
+  if (t && keyOfTrack(t) !== selInst) {
+    const sw = el('button', 'sbtn', `Use on ${t.name}`); sw.title = `Swap ${t.name}'s instrument; its notes, place and mix stay`;
+    sw.onclick = () => changeInstrument(t, selInst);
+    acts.append(sw);
+  }
+  card.append(acts);
+  box.append(card);
   if (!t) return;
-  box.append(el('div', 'pane-sub', 'Selected track'));
-  const info = engine.byId[t.inst];
-  const name = el('div', 'insp-name');
-  const i = el('i'); i.style.background = COLOR[t.inst];
-  name.append(i, el('span', null, t.name));
-  box.append(name);
-  const notes = t.clips.reduce((a, c) => a + c.notes.length, 0);
-  let ready = 0;
-  for (const c of t.clips) for (const n of c.notes) if (engine.cache.has(engine.key(...Object.values(specFor(t, n))))) ready++;
-  const changedBuild = info.params.filter((p, k) => p.build && Math.abs(t.params[k] - p.def) > 1e-9).length;
-  const rows = [['Instrument', info.name], ['Range', `${noteName(info.lowest)}-${noteName(info.highest)}`], ['Construction', changedBuild ? `${changedBuild} change${changedBuild > 1 ? 's' : ''}` : 'standard'],
-    ['Volume', `${t.vol.toFixed(1)} dB`], ['Pan', t.pan === 0 ? 'C' : (t.pan < 0 ? `L${Math.round(-t.pan * 100)}` : `R${Math.round(t.pan * 100)}`)], ['Clips', t.clips.length], ['Notes rendered', `${ready}/${notes}`]];
+  const ti = engine.byId[t.inst];
+  let ready = 0, notes = 0;
+  for (const c of t.clips) for (const n of c.notes) { notes++; if (engine.cache.has(engine.key(specFor(t, n)))) ready++; }
+  const rows = [['Track', t.name], ['Instrument', t.custom ? (customs.find((c) => c.id === t.custom) || {}).name || ti.name : ti.name], ['Rendered', `${ready}/${notes} notes`]];
   for (const [k, v] of rows) { const r = el('div', 'insp-row'); r.append(el('span', null, k), el('span', null, String(v))); box.append(r); }
 }
 
 // Swap a track's instrument: notes move by octaves into the new range; place, facing, clips and mix stay
-function changeInstrument(t, inst) {
-  if (!t || t.inst === inst) return;
+function changeInstrument(t, key) {
+  if (!t || keyOfTrack(t) === key) return;
+  const r = resolve(key), inst = r.inst;
   const from = engine.byId[t.inst], to = engine.byId[inst], was = t.name;
+  const fromName = t.custom ? ((customs.find((c) => c.id === t.custom) || {}).name || from.name) : from.name;
   let moved = 0;
   for (const c of t.clips) for (const n of c.notes) { const q = fold(n.p, to); if (q !== n.p) { n.p = q; moved++; } }
   // a name that only says what the instrument was ("Piano", "Grand Piano 2") follows the swap
   const base = t.name.replace(/\s+\d+$/, '').trim().toLowerCase();
-  const auto = base.length > 0 && from.name.toLowerCase().includes(base);
+  const auto = base.length > 0 && (from.name.toLowerCase().includes(base) || fromName.toLowerCase().includes(base));
   if (auto) {
-    const n = song.tracks.filter((x) => x !== t && x.inst === inst).length;
-    t.name = to.name + (n ? ' ' + (n + 1) : '');
+    const n = song.tracks.filter((x) => x !== t && (x.name === r.name || x.name.startsWith(r.name + ' '))).length;
+    t.name = r.name + (n ? ' ' + (n + 1) : '');
   }
   t.inst = inst;
-  t.params = defaults(inst);
-  selInst = inst;
+  t.params = r.params;
+  if (r.custom) t.custom = r.custom; else delete t.custom;
+  selInst = key;
   roll.scroll = null;
   ensureAudio(); applyMix();
   stageIR(t, true);
   renderAll();
   changed();
-  status(`${was} is now a ${to.name}${t.name !== was ? ` (renamed ${t.name})` : ''}${moved ? `; ${moved} note${moved > 1 ? 's' : ''} moved by octaves into its range (${noteName(to.lowest)}-${noteName(to.highest)})` : ''}. Rendering its notes.`);
+  status(`${was} is now ${/^[aeiou]/i.test(r.name) ? 'an' : 'a'} ${r.name}${t.name !== was ? ` (renamed ${t.name})` : ''}${moved ? `; ${moved} note${moved > 1 ? 's' : ''} moved by octaves into its range (${noteName(to.lowest)}-${noteName(to.highest)})` : ''}. Rendering its notes.`);
 }
 
 // ================================================================================================
@@ -517,8 +591,10 @@ function renderArrange() {
     const meter = el('canvas'); meter.width = 6; meter.height = 40; meter.dataset.track = t.id;
     mb.onclick = (e) => { e.stopPropagation(); t.mute = !t.mute; applyMix(); renderArrange(); renderMixer(); changed(false); };
     sb.onclick = (e) => { e.stopPropagation(); t.solo = !t.solo; applyMix(); renderArrange(); renderMixer(); changed(false); };
-    ms.append(mb, sb, meter);
-    h.append(chip, el('div', 'tname', t.name), ms, el('div', 'tinst', engine.byId[t.inst].name));
+    const xb = el('button', 'ms x', '×'); xb.title = `Remove ${t.name} (Ctrl+Z puts it back)`;
+    xb.onclick = (e) => { e.stopPropagation(); removeTrack(t); };
+    ms.append(mb, sb, xb, meter);
+    h.append(chip, el('div', 'tname', t.name), ms, el('div', 'tinst', t.custom ? ((customs.find((c) => c.id === t.custom) || {}).name || engine.byId[t.inst].name) : engine.byId[t.inst].name));
     h.onclick = () => selectTrack(ti);
     h.ondragover = (e) => { if ([...e.dataTransfer.types].includes('text/x-audphys-inst')) { e.preventDefault(); h.classList.add('drop'); } };
     h.ondragleave = () => h.classList.remove('drop');
@@ -594,13 +670,14 @@ function selectTrack(ti, clipId) {
   selInst = song.tracks[ti].inst;
   renderArrange(); renderBrowser(); renderDock();
 }
-function addTrack(inst, at) {
+function addTrack(key, at) {
+  const r = resolve(key), inst = r.inst;
   const info = engine.byId[inst];
-  const n = song.tracks.filter((t) => t.inst === inst).length;
+  const n = song.tracks.filter((t) => t.name === r.name || t.name.startsWith(r.name + ' ')).length;
   const m = song.stage.mic, [fx, fy] = micFacingVec();
   const pos = at ? { x: clamp(at.x, 0.4, song.stage.room.w - 0.4), y: clamp(at.y, 0.4, song.stage.room.d - 0.4) }
     : { x: clamp(m.x + 2.5 * fx + (Math.random() - 0.5) * 2, 0.6, song.stage.room.w - 0.6), y: clamp(m.y + 2.5 * fy + (Math.random() - 0.5) * 2, 0.6, song.stage.room.d - 0.6) };
-  song.tracks.push({ id: uid++, name: info.name + (n ? ' ' + (n + 1) : ''), inst, vol: -6, pan: 0, mute: false, solo: false, params: defaults(inst), clips: [], pos, facing: faceMic(song.stage, pos) });
+  song.tracks.push({ id: uid++, name: r.name + (n ? ' ' + (n + 1) : ''), inst, ...(r.custom ? { custom: r.custom } : {}), vol: -6, pan: 0, mute: false, solo: false, params: r.params, clips: [], pos, facing: faceMic(song.stage, pos) });
   ensureAudio(); applyMix();
   selectTrack(song.tracks.length - 1);
   addClip(song.tracks.length - 1, Math.floor(posBeat / BPB));
@@ -608,7 +685,27 @@ function addTrack(inst, at) {
   stageIR(t, true);
   if (mainView === 'stage') selectOnStage({ type: 'track', id: t.id });
   renderStage();
-  status(`Added ${info.name}. Draw notes in the piano roll.`);
+  status(`Added ${r.name}. Draw notes in the piano roll.`);
+}
+let lastRemoved = null;
+function removeTrack(t) {
+  const i = song.tracks.indexOf(t); if (i < 0) return;
+  song.tracks.splice(i, 1);
+  const b = buses.get(t.id); if (b) { try { b.an.disconnect(); } catch (e) { /* already gone */ } buses.delete(t.id); }
+  lastRemoved = { t, i };
+  stageSel = null;
+  selTrack = clamp(selTrack >= i ? selTrack - 1 : selTrack, 0, Math.max(0, song.tracks.length - 1));
+  const c = song.tracks[selTrack] && song.tracks[selTrack].clips[0]; selClip = c ? c.id : null;
+  applyMix(); renderAll(); changed(false);
+  status(`Removed ${t.name}. Ctrl+Z puts it back.`);
+}
+function restoreTrack() {
+  if (!lastRemoved) return;
+  const { t, i } = lastRemoved; lastRemoved = null;
+  song.tracks.splice(Math.min(i, song.tracks.length), 0, t);
+  buses.delete(t.id); if (ctx) { bus(t); applyMix(); stageIR(t, true); }
+  selectTrack(song.tracks.indexOf(t)); renderAll(); changed(false);
+  status(`Restored ${t.name}.`);
 }
 function addClip(ti, bar) {
   const t = song.tracks[ti];
@@ -686,7 +783,55 @@ function renderDock() {
 // ================================================================================================
 // Piano roll
 // ================================================================================================
-const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, scroll: null, sel: null, drag: null };
+const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, scroll: null, sel: null, drag: null, mode: 'notes' };
+const HINTS = {
+  notes: 'Click to add, drag to move, drag the right edge to lengthen, double-click to delete. Bars below: velocity.',
+  pitch: 'Draw over a note to bend its pitch (one row = a semitone). Double-click a note to clear its line.',
+  dyn: 'Draw in the lane below a note to shape its loudness as it plays. Double-click there to clear.',
+};
+function rollMode() {
+  const t = track(), expressive = t && engine.byId[t.inst].expressive;
+  if (!expressive) roll.mode = 'notes';
+  $('#roll-mode').hidden = !expressive;
+  $('#line-tools').hidden = !expressive;
+  for (const b of document.querySelectorAll('#roll-mode .segb')) b.classList.toggle('on', b.dataset.mode === roll.mode);
+  $('#roll-hint').textContent = HINTS[roll.mode];
+  return roll.mode;
+}
+for (const b of document.querySelectorAll('#roll-mode .segb')) b.onclick = () => { roll.mode = b.dataset.mode; drawRoll(); };
+// The lines' presets: on the selected note, or on every note of the clip when none is selected
+for (const b of document.querySelectorAll('#line-tools .sbtn')) b.onclick = () => {
+  const c = clipOf(); if (!c) return;
+  const spb = 60 / song.tempo, which = roll.sel && c.notes.includes(roll.sel) ? [roll.sel] : c.notes;
+  for (const n of which) {
+    const x = n.x || {};
+    if (b.dataset.preset === 'vibrato') x.p = vibratoLine(n.d, spb, 16);
+    if (b.dataset.preset === 'slide') x.p = [...slideLine(spb), ...((x.p || []).filter(([q]) => q > 0.2 / spb))];
+    if (b.dataset.preset === 'swell') x.d = swellLine(n.d);
+    if (b.dataset.preset === 'fade') x.d = [[0, Math.max(0.5, n.v)], [n.d, 0.12]];
+    if (b.dataset.preset === 'clear') { delete x.p; delete x.d; }
+    if (x.p && !x.p.length) delete x.p;
+    if (x.p || x.d) n.x = x; else delete n.x;
+  }
+  drawRoll(); renderArrange(); changed();
+  status(`${b.textContent} on ${which.length === 1 ? 'the selected note' : `all ${which.length} notes of the clip`}.`);
+};
+// A line's value at beat b of a note (flat past both ends)
+function lineAt(pts, b) {
+  if (!pts || !pts.length) return null;
+  if (b <= pts[0][0]) return pts[0][1];
+  for (let k = 1; k < pts.length; k++) if (b <= pts[k][0]) { const [a0, v0] = pts[k - 1], [a1, v1] = pts[k]; return a1 > a0 ? v0 + (v1 - v0) * (b - a0) / (a1 - a0) : v1; }
+  return pts[pts.length - 1][1];
+}
+// Freehand: replace the stretch of the line between the last point drawn and this one
+function drawInto(pts, from, b, v) {
+  const lo = Math.min(from ?? b, b), hi = Math.max(from ?? b, b);
+  const keep = pts.filter(([q]) => q < lo - 1e-9 || q > hi + 1e-9);
+  if (from != null && from !== b) keep.push([from, lineAt(pts, from) ?? v]);
+  keep.push([b, v]);
+  keep.sort((x, y) => x[0] - y[0]);
+  return keep.slice(0, 256);
+}
 function rollGeom() {
   const cv = roll.cv, r = cv.getBoundingClientRect();
   const t = track(), c = clipOf();
@@ -709,6 +854,7 @@ function rollGeom() {
 }
 function drawRoll() {
   if (!engine.cat || !track()) return;
+  rollMode();
   const cv = roll.cv, dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
   if (!r.width) return;
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
@@ -742,6 +888,18 @@ function drawRoll() {
     g.strokeStyle = n === roll.sel ? '#ffd24a' : '#000a'; g.lineWidth = n === roll.sel ? 2 : 1; g.strokeRect(x + 0.5, y + 1.5, w - 1, roll.rowH - 3);
     if (w > 26 && roll.rowH >= 12) { g.fillStyle = '#0b0b0cdd'; g.font = '10px Tahoma, sans-serif'; g.fillText(noteName(n.p), x + 3, y + roll.rowH - 3); }
   }
+  // pitch lines over the notes
+  const mode = rollMode();
+  if (G.info.expressive) for (const n of G.c.notes) {
+    const pts = n.x && n.x.p; if (!pts || !pts.length) continue;
+    const yc = G.yOf(n.p) + roll.rowH / 2, steps = Math.max(8, Math.ceil(n.d * G.pxb / 2));
+    g.beginPath();
+    for (let k = 0; k <= steps; k++) {
+      const b = n.d * k / steps, y = yc - (lineAt(pts, b) / 100) * roll.rowH;
+      k ? g.lineTo(G.xOf(n.s + b), y) : g.moveTo(G.xOf(n.s + b), y);
+    }
+    g.strokeStyle = mode === 'pitch' ? '#ffffff' : '#ffffffaa'; g.lineWidth = mode === 'pitch' ? 2 : 1.4; g.stroke();
+  }
   // keyboard
   for (let p = G.info.highest; p >= G.info.lowest; p--) {
     const y = G.yOf(p); if (y > G.gridH || y < -roll.rowH) continue;
@@ -753,8 +911,16 @@ function drawRoll() {
   const vy = G.gridH;
   g.fillStyle = '#111214'; g.fillRect(0, vy, G.W, roll.velH);
   g.fillStyle = '#3a3d43'; g.fillRect(0, vy, G.W, 1);
-  g.fillStyle = '#8b9099'; g.font = '11px Tahoma, sans-serif'; g.fillText('Velocity', 6, vy + 16);
-  for (const n of G.c.notes) {
+  g.fillStyle = '#8b9099'; g.font = '11px Tahoma, sans-serif'; g.fillText(mode === 'dyn' ? 'Dynamics' : 'Velocity', 6, vy + 16);
+  const laneY = (v) => vy + roll.velH - 4 - (roll.velH - 10) * v;
+  if (mode === 'dyn') for (const n of G.c.notes) {
+    const pts = n.x && n.x.d, x0 = G.xOf(n.s), x1 = G.xOf(n.s + n.d);
+    g.fillStyle = '#ffffff0d'; g.fillRect(x0, vy + 4, x1 - x0 - 1, roll.velH - 8);
+    g.beginPath();
+    if (pts && pts.length) { const steps = Math.max(4, Math.ceil((x1 - x0) / 3)); for (let k = 0; k <= steps; k++) { const b = n.d * k / steps; const y = laneY(lineAt(pts, b)); k ? g.lineTo(G.xOf(n.s + b), y) : g.moveTo(G.xOf(n.s + b), y); } g.setLineDash([]); }
+    else { g.moveTo(x0, laneY(n.v)); g.lineTo(x1 - 1, laneY(n.v)); g.setLineDash([3, 3]); }
+    g.strokeStyle = n === roll.sel ? '#ffd24a' : col; g.lineWidth = 2; g.stroke(); g.setLineDash([]);
+  } else for (const n of G.c.notes) {
     const x = G.xOf(n.s), h = (roll.velH - 10) * n.v;
     g.fillStyle = n === roll.sel ? '#ffd24a' : col; g.fillRect(x, vy + roll.velH - 4 - h, 4, h);
     g.fillRect(x, vy + roll.velH - 4 - h, Math.min(14, Math.max(4, n.d * G.pxb - 2)), 2);
@@ -774,6 +940,19 @@ function drawRoll() {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const snap = +$('#snap').value;
     cv.setPointerCapture(e.pointerId);
+    const spanAt = (x0) => G.c.notes.filter((n) => x0 >= G.xOf(n.s) && x0 <= G.xOf(n.s + n.d));
+    if (roll.mode === 'pitch' && y < G.gridH && x >= roll.keyW) {
+      // the note under the pointer's time whose row is nearest
+      const cands = spanAt(x); if (!cands.length) return;
+      const n = cands.reduce((a, m) => (Math.abs(G.yOf(m.p) - y) < Math.abs(G.yOf(a.p) - y) ? m : a));
+      roll.sel = n; roll.drag = { mode: 'pitchline', n, last: null };
+      pitchPoint(G, x, y); return;
+    }
+    if (roll.mode === 'dyn' && y >= G.gridH) {
+      const cands = spanAt(x); if (!cands.length) return;
+      roll.sel = cands[0]; roll.drag = { mode: 'dynline', n: cands[0], last: null };
+      dynPoint(G, x, y); return;
+    }
     if (y >= G.gridH) {  // velocity lane
       roll.drag = { mode: 'vel' };
       setVel(G, x, y);
@@ -798,6 +977,22 @@ function drawRoll() {
     }
     drawRoll();
   });
+  function pitchPoint(G, x, y) {
+    const d = roll.drag, n = d.n;
+    const b = Math.round(clamp(G.bOf(x) - n.s, 0, n.d) * 256) / 256;
+    const c = Math.round(clamp((G.yOf(n.p) + roll.rowH / 2 - y) / roll.rowH * 100, -1200, 1200));
+    n.x = n.x || {};
+    n.x.p = drawInto(n.x.p || [], d.last, b, c);
+    d.last = b; drawRoll();
+  }
+  function dynPoint(G, x, y) {
+    const d = roll.drag, n = d.n;
+    const b = Math.round(clamp(G.bOf(x) - n.s, 0, n.d) * 256) / 256;
+    const v = Math.round(clamp((G.gridH + roll.velH - 4 - y) / (roll.velH - 10), 0, 1) * 100) / 100;
+    n.x = n.x || {};
+    n.x.d = drawInto(n.x.d || [], d.last, b, v);
+    d.last = b; drawRoll();
+  }
   function setVel(G, x, y) {
     const v = clamp((G.gridH + roll.velH - 4 - y) / (roll.velH - 10), 0.05, 1);
     let best = null, bd = 1e9;
@@ -809,10 +1004,12 @@ function drawRoll() {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!roll.drag) {
       const n = y < G.gridH ? hit(G, x, y) : null;
-      cv.style.cursor = y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
+      cv.style.cursor = roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
       return;
     }
     const d = roll.drag, snap = +$('#snap').value;
+    if (d.mode === 'pitchline') { pitchPoint(G, x, y); return; }
+    if (d.mode === 'dynline') { dynPoint(G, x, y); return; }
     if (d.mode === 'vel') { setVel(G, x, y); return; }
     if (d.mode === 'key') return;
     if (d.mode === 'move') {
@@ -827,7 +1024,13 @@ function drawRoll() {
   cv.addEventListener('pointerup', () => { if (roll.drag && roll.drag.mode !== 'key') { renderArrange(); renderInspector(); changed(); } roll.drag = null; });
   cv.addEventListener('dblclick', (e) => {
     const G = rollGeom(); if (!G.c) return;
-    const r = cv.getBoundingClientRect(), n = hit(G, e.clientX - r.left, e.clientY - r.top);
+    const r = cv.getBoundingClientRect();
+    if (roll.mode !== 'notes') {
+      const x = e.clientX - r.left, which = G.c.notes.filter((n) => x >= G.xOf(n.s) && x <= G.xOf(n.s + n.d));
+      for (const n of which) if (n.x) { if (roll.mode === 'pitch') delete n.x.p; else delete n.x.d; if (!n.x.p && !n.x.d) delete n.x; }
+      drawRoll(); renderArrange(); changed(); return;
+    }
+    const n = hit(G, e.clientX - r.left, e.clientY - r.top);
     if (n) { G.c.notes = G.c.notes.filter((m) => m !== n); roll.sel = null; drawRoll(); renderArrange(); changed(); }
   });
   cv.addEventListener('wheel', (e) => { if (!clipOf()) return; e.preventDefault(); roll.scroll.top += e.deltaY / roll.rowH / 2; drawRoll(); }, { passive: false });
@@ -843,7 +1046,7 @@ function audition(p, vel = 0.75, short = false) {
   ensureAudio(); ctx.resume(); applyMix();
   const info = engine.byId[t.inst];
   p = clamp(p, info.lowest, info.highest);
-  const spec = { inst: t.inst, note: p, vel: Math.round(vel * 20) / 20, hold: short ? 0.3 : (info.sustained ? 2.5 : 1.5), params: t.params };
+  const spec = { inst: t.inst, note: p, vel: Math.round(vel * 20) / 20, hold: short ? 0.3 : (info.sustained ? 2.5 : 1.5), params: t.params, curve: [0, 0] };
   if (!info.sustained && !['piano', 'guitar'].includes(t.inst)) spec.hold = 0;
   const key = `${p}`;
   const start = performance.now();
@@ -906,6 +1109,7 @@ function renderDevice() {
   const rack = el('div', 'rack');
   const title = el('div', 'rack-title');
   title.append(instrumentSelect(t), el('small', null, `${t.name} · ${noteName(info.lowest)}-${noteName(info.highest)}`));
+  title.append(el('span', 'spacer'), ...saveButtons(t));
   rack.append(title);
   rack.append(controlsOf(t));
   // audition keyboard: two octaves inside the range
@@ -932,18 +1136,50 @@ function renderDevice() {
   hi.onclick = () => { kbdBase = Math.min(info.highest - span + 1, kbdBase + 12); renderDevice(); };
   nav.append(lo, hi, el('span', 'hint', 'The keyboard plays the selected track. Taller key press = louder.'));
   rack.append(nav);
-  const side = el('div', 'side-about');
-  side.append(el('h4', null, `How the ${info.name.toLowerCase()} is built`), el('p', 'about', info.about));
-  dev.append(rack, side);
+  dev.append(rack);
   view.append(dev);
 }
 
-// A drop-down that swaps the track's instrument
+// A drop-down that swaps the track's instrument (built-in or custom)
 function instrumentSelect(t) {
   const sel = el('select', 'inst-select'); sel.setAttribute('aria-label', 'Instrument of this track');
-  for (const c of engine.cat) { const o = el('option', null, c.name); o.value = c.id; if (c.id === t.inst) o.selected = true; sel.append(o); }
+  const cur = keyOfTrack(t);
+  for (const c of engine.cat) { const o = el('option', null, c.name); o.value = c.id; if (c.id === cur) o.selected = true; sel.append(o); }
+  if (customs.length) {
+    const g = el('optgroup'); g.label = 'Custom';
+    for (const cu of customs) { const o = el('option', null, cu.name); o.value = 'custom:' + cu.id; if (o.value === cur) o.selected = true; g.append(o); }
+    sel.append(g);
+  }
   sel.onchange = () => changeInstrument(t, sel.value);
   return sel;
+}
+// Keep the track's settings as a custom instrument: update the one it uses, or save a new one
+function saveButtons(t) {
+  const out = [];
+  const cu = t.custom && customs.find((c) => c.id === t.custom);
+  if (cu) {
+    const up = el('button', 'sbtn', `Save to ${cu.name}`); up.title = `Store these settings in ${cu.name} (and the other tracks that use it)`;
+    up.onclick = () => {
+      cu.params = [...t.params]; cu.base = t.inst; saveCustoms();
+      for (const x of song.tracks) if (x !== t && x.custom === cu.id) { x.inst = t.inst; x.params = [...t.params]; }
+      prefetch(); renderInspector(); changed(false); status(`Saved ${cu.name}.`);
+    };
+    out.push(up);
+  }
+  const box = el('span', 'save-as');
+  const as = el('button', 'sbtn', 'Save as custom…'); as.title = 'Keep these settings as a new instrument in the list';
+  as.onclick = () => {
+    box.innerHTML = '';
+    const name = el('input', 'text-in'); name.value = (cu ? cu.name : engine.byId[t.inst].name) + ' 2'; name.setAttribute('aria-label', 'Name');
+    const ok = el('button', 'sbtn', 'Save');
+    ok.onclick = () => { createCustom(name.value, t.inst, t.params, t); status(`Saved ${name.value.trim()} to the list.`); };
+    name.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') renderDevice(); };
+    box.append(name, ok);
+    name.focus(); name.select();
+  };
+  box.append(as);
+  out.push(box);
+  return out;
 }
 
 // The instrument's controls in two groups: how it is built, and how it is played
@@ -1221,7 +1457,7 @@ function stageGeom() {
   const ox = padL + Math.max(0, (r.width - padL - padR - s * S.w) / 2), oy = padT + Math.max(0, (r.height - padT - padB - s * S.d) / 2);
   return { W: r.width, H: r.height, s, ox, oy, wide, panelW, panelH, X: (x) => ox + x * s, Y: (y) => oy + y * s, x: (px) => (px - ox) / s, y: (py) => (py - oy) / s };
 }
-const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn' };
+const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn', viola: 'Va', cello: 'Vc' };
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 function lobePath(cx, cy, axis, a, R) {
@@ -1308,7 +1544,8 @@ function renderStage() {
     if (lo && on) o += `<path pointer-events="none" d="${lo}" fill="none" stroke="${COLOR[t.inst]}" stroke-opacity=".8" stroke-dasharray="3 3" stroke-width="1.2"/>`;
   });
   song.tracks.forEach((t, i) => {
-    const x = G.X(t.pos.x), y = G.Y(t.pos.y), ly = i % 2 ? y - rd - 7 : y + rd + 15;
+    // the label goes on the side the player turns away from, clear of the facing handle
+    const x = G.X(t.pos.x), y = G.Y(t.pos.y), ly = Math.sin(t.facing ?? 0) > 0 ? y - rd - 7 : y + rd + 15;
     const cls = 'st-inst' + (sel === t ? ' sel' : '') + (t.mute ? ' muted' : '');
     o += `<g class="${cls}" data-kind="inst" data-id="${t.id}">
       <circle class="ring" data-ring="${t.id}" data-r="${rd}" cx="${x}" cy="${y}" r="${rd + 1}" fill="none" stroke="${COLOR[t.inst]}" stroke-width="2" opacity="0"/>
@@ -1399,20 +1636,12 @@ function renderCallout() {
   const add = el('button', 'sbtn', '+ Clip'); add.onclick = () => { addClip(song.tracks.indexOf(t), Math.floor(posBeat / BPB)); renderCallout(); };
   const aud = el('button', 'sbtn', 'Audition'); aud.title = 'Play one note of this track through the room';
   aud.onclick = () => { const c0 = t.clips[0]; const p = c0 && c0.notes.length ? c0.notes[0].p : Math.round((info.lowest + info.highest) / 2); audition(p, 0.75, true); };
-  const del = el('button', 'sbtn', 'Remove track');
-  del.onclick = () => {
-    if (del.dataset.armed) { song.tracks = song.tracks.filter((x) => x !== t); stageSel = null; selTrack = 0; renderAll(); changed(false); }
-    else { del.dataset.armed = '1'; del.textContent = 'Click again to remove'; }
-  };
+  const del = el('button', 'sbtn', 'Remove'); del.title = 'Remove this track (Ctrl+Z puts it back)';
+  del.onclick = () => removeTrack(t);
   actions.append(add, aud, del);
   top.append(clips, actions);
   // ---- Instrument modifications
   bottom.append(controlsOf(t));
-  const radP = el('p', 'about'); radP.id = 'co-radiation';
-  const pat = patternOf(t);
-  radP.textContent = 'Radiation: ' + (pat && pat.summary ? pat.summary : '…') + ' Solid outline on the floor: 4 kHz; dashed: 250 Hz; a circle is an omni source.';
-  bottom.append(radP);
-  bottom.append(el('p', 'about', info.about));
   refreshReadout();
 }
 
@@ -1446,15 +1675,13 @@ function renderMicCallout(top, bottom) {
   bottom.append(sliderRow('Height', 2.5, 15, 0.5, R.h, (v) => v.toFixed(1) + ' m', (v) => { R.h = v; reshape(); }, () => changed(false)));
   bottom.append(sliderRow('Walls', 0.05, 0.8, 0.01, R.alpha, (v) => (v < 0.15 ? 'live ' : v > 0.45 ? 'dead ' : '') + (100 * v).toFixed(0) + '% absorbed', (v) => { R.alpha = v; reshape(); }, () => changed(false)));
   const read = el('div', 'co-read'); read.id = 'co-room-read'; bottom.append(read);
-  bottom.append(el('p', 'about', 'Each track is treated as the sound its instrument sends out, measured 1 m away. The room carries it to the microphone: the direct sound weakens as 1/distance and arrives after distance/343 s; every wall reflection is a mirror-image source (the image-source method); the late reverberation decays at the rate of Eyring’s formula. The pair’s two capsules each weight the sound by the direction it comes from.'));
   updateRoomRead();
 }
 function updateRoomRead() {
   const r = $('#co-room-read'); if (!r) return;
   const R = song.stage.room, V = R.w * R.d * R.h, S = 2 * (R.w * R.d + R.w * R.h + R.d * R.h);
-  const ey = 0.161 * V / (-S * Math.log(1 - R.alpha)), sab = 0.161 * V / (S * R.alpha);
-  const dc = 0.057 * Math.sqrt(V / ey);
-  r.textContent = `Volume ${V.toFixed(0)} m³ · reverberation time ${ey.toFixed(2)} s (Eyring), ${sab.toFixed(2)} s (Sabine) · beyond ${dc.toFixed(1)} m from a player the room is louder than the direct sound`;
+  const ey = 0.161 * V / (-S * Math.log(1 - R.alpha));
+  r.textContent = `${V.toFixed(0)} m³ · reverberation ${ey.toFixed(2)} s`;
 }
 
 function setRoomOn(on) {
@@ -1469,14 +1696,14 @@ function setMainView(v) {
   mainView = v;
   $('#app').classList.toggle('stage-mode', v === 'stage');
   requestAnimationFrame(() => { if (tab === 'roll') drawRoll(); });
-  for (const b of document.querySelectorAll('.segb')) b.classList.toggle('on', b.dataset.main === v);
+  for (const b of document.querySelectorAll('.segb[data-main]')) b.classList.toggle('on', b.dataset.main === v);
   $('#stage').hidden = v !== 'stage';
   document.querySelector('.arr-body').hidden = v !== 'arrange';
   $('#zoom-box').hidden = v !== 'arrange';
   for (const id of ['#btn-add-clip', '#btn-dup-clip', '#btn-del-clip']) $(id).hidden = v !== 'arrange';
   if (v === 'stage') renderStage(); else renderArrange();
 }
-for (const b of document.querySelectorAll('.segb')) b.onclick = () => setMainView(b.dataset.main);
+for (const b of document.querySelectorAll('.segb[data-main]')) b.onclick = () => setMainView(b.dataset.main);
 $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
 
 // dragging on the floor plan
@@ -1544,7 +1771,7 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
   svg.addEventListener('dragleave', () => { for (const g of svg.querySelectorAll('.st-inst.drop')) g.classList.remove('drop'); });
   svg.addEventListener('drop', (e) => {
     const inst = e.dataTransfer.getData('text/x-audphys-inst');
-    if (!inst || !engine.byId[inst]) return;
+    if (!inst || !(engine.byId[inst] || customOf(inst))) return;
     e.preventDefault();
     const k = e.target.closest('[data-kind="inst"]');
     if (k) { const t = song.tracks.find((x) => String(x.id) === k.dataset.id); if (t) { selectOnStage({ type: 'track', id: t.id }); changeInstrument(t, inst); } return; }
@@ -1567,8 +1794,7 @@ function refreshReadout() {
   let off = (Math.atan2(m.y - t.pos.y, m.x - t.pos.x) - (t.facing ?? 0)) * 180 / Math.PI;
   off = Math.round(((off % 360) + 540) % 360 - 180);
   const db = (b) => { const v = gainToMic(t, b); return v == null ? '…' : (v < 1e-4 ? '< -80' : (20 * Math.log10(v) >= 0 ? '+' : '') + (20 * Math.log10(v)).toFixed(1)); };
-  r.textContent = `${g.R.toFixed(2)} m from the mic, ${side} · direct sound after ${g.delay.toFixed(1)} ms at ${g.level.toFixed(1)} dB re 1 m · `
-    + `${Math.abs(off) <= 2 ? 'it faces the mic' : `the mic is ${Math.abs(off)}° to its ${off > 0 ? 'left' : 'right'}`}: ${db(0)} dB at 250 Hz, ${db(1)} at 1 kHz, ${db(2)} at 4 kHz, ${db(3)} at 16 kHz vs an omni source`;
+  r.textContent = `${g.R.toFixed(1)} m · ${side} · ${Math.abs(off) <= 2 ? 'faces the mic' : `turned ${Math.abs(off)}° away`} · ${db(2)} dB at 4 kHz`;
   const rp = document.getElementById('co-radiation'), pat = patternOf(t);
   if (rp && pat && pat.summary && rp.textContent.includes('…')) rp.textContent = 'Radiation: ' + pat.summary + ' Solid outline on the floor: 4 kHz; dashed: 250 Hz; a circle is an omni source.';
   const f = document.getElementById('co-faces');
@@ -1604,6 +1830,11 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); play(); return; }
   if (e.key === 'Home') { $('#btn-home').click(); return; }
   if (e.key === 'l' && !e.ctrlKey && !e.metaKey && down.size === 0 && !KEYS.includes('l')) { $('#btn-loop').click(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); restoreTrack(); return; }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && mainView === 'stage' && stageSel && stageSel.type === 'track' && !(tab === 'roll' && roll.sel)) {
+    const t = song.tracks.find((x) => x.id === stageSel.id);
+    if (t) { e.preventDefault(); removeTrack(t); return; }
+  }
   if ((e.key === 'Delete' || e.key === 'Backspace')) {
     const c = clipOf();
     if (roll.sel && c && tab === 'roll') { c.notes = c.notes.filter((n) => n !== roll.sel); roll.sel = null; drawRoll(); renderArrange(); changed(); }
@@ -1625,7 +1856,7 @@ window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); });
 async function boot() {
   song = demoSong();
   try {
-    const saved = JSON.parse(localStorage.getItem('audphys-studio-song') || 'null');
+    const saved = JSON.parse(localStorage.getItem(SONG_KEY) || 'null');
     if (saved && saved.tracks && saved.tracks.length) { song = saved; uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
   } catch (e) { /* no storage */ }
   $('#tempo').value = song.tempo;
@@ -1649,7 +1880,7 @@ async function boot() {
   renderBrowser(); renderArrange(); renderDock(); renderMixer();
   setMainView('stage');
   const reset = el('button', 'sbtn', 'Reload demo'); reset.title = 'Discard edits and reload the demo song';
-  reset.onclick = () => { if (playing) pause(); try { localStorage.removeItem('audphys-studio-song'); } catch (e) { /* ignore */ } song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
+  reset.onclick = () => { if (playing) pause(); try { localStorage.removeItem(SONG_KEY); } catch (e) { /* ignore */ } song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
   document.querySelector('.arr-toolbar .spacer').before(reset);
   status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
   prefetch();

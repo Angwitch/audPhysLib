@@ -4,6 +4,7 @@
 
 #include <cmath>
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -24,9 +25,23 @@ EXPORT(daw_catalogue) const char* daw_catalogue() {
 // The instrument's controls for the next render: write MAX_PARAMS values here (catalogue order)
 EXPORT(daw_params) double* daw_params() { return params; }
 
+// The note's pitch and dynamics lines for the next render: [n, t0, v0, ..., m, t0, v0, ...] (n pitch
+// points in cents, then m dynamics points 0..1; times in seconds from the note's start)
+constexpr int CURVE_POINTS = 256;
+namespace { double curve[2 + 4 * CURVE_POINTS]; }
+EXPORT(daw_curve) double* daw_curve() { return curve; }
+
 // Returns the number of frames; the samples are at daw_left() and daw_right()
 EXPORT(daw_render) int daw_render(int instrument, int note, double velocity, double hold) {
-	last = daw::render(instrument, note, velocity, hold, params);
+	daw::Expression e;
+	int k = 0;
+	const int np = std::min(CURVE_POINTS, int(curve[k++]));
+	for (int i = 0; i < np; ++i, k += 2) e.pitch.push_back({ curve[k], curve[k + 1] });
+	const int nd = std::min(CURVE_POINTS, int(curve[k++]));
+	for (int i = 0; i < nd; ++i, k += 2) e.dynamics.push_back({ curve[k], curve[k + 1] });
+	curve[0] = 0.0;  // used once
+	curve[1] = 0.0;
+	last = daw::render(instrument, note, velocity, hold, params, &e);
 	return int(last.left.size());
 }
 EXPORT(daw_left) float* daw_left() { return last.left.data(); }

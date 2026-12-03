@@ -36,6 +36,7 @@ async function handle(m) {
     if (m.type === 'render') {
       const t0 = performance.now();
       new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+      new Float64Array(mem.buffer, ex.daw_curve(), m.curve.length).set(m.curve);
       const frames = ex.daw_render(m.inst, m.note, m.vel, m.hold);
       const L = new Float32Array(mem.buffer, ex.daw_left(), frames).slice();
       const R = new Float32Array(mem.buffer, ex.daw_right(), frames).slice();

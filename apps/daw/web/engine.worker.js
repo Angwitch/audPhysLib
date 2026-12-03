@@ -25,14 +25,18 @@ async function load() {
   catalogue = JSON.parse(new TextDecoder().decode(b.subarray(p, e)));
 }
 
-onmessage = async (ev) => {
-  const m = ev.data;
+// Messages are handled one at a time, in order: after a failed call the instance is replaced before
+// the next message touches it (a trapped instance keeps a broken stack and heap)
+let chain = Promise.resolve();
+onmessage = (ev) => { chain = chain.then(() => handle(ev.data)); };
+
+async function handle(m) {
   try {
     if (m.type === 'init') { await load(); postMessage({ type: 'ready', catalogue }); return; }
-    const p = [...m.params, 0, 0, 0, 0].slice(0, 4);
     if (m.type === 'render') {
       const t0 = performance.now();
-      const frames = ex.daw_render(m.inst, m.note, m.vel, m.hold, p[0], p[1], p[2], p[3]);
+      new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+      const frames = ex.daw_render(m.inst, m.note, m.vel, m.hold);
       const L = new Float32Array(mem.buffer, ex.daw_left(), frames).slice();
       const R = new Float32Array(mem.buffer, ex.daw_right(), frames).slice();
       postMessage({ type: 'done', id: m.id, L, R, ms: performance.now() - t0 }, [L.buffer, R.buffer]);
@@ -48,14 +52,10 @@ onmessage = async (ev) => {
       const p = ex.daw_radiation(m.inst), bytes = new Uint8Array(mem.buffer);
       let e = p; while (bytes[e]) e++;
       postMessage({ type: 'pattern', id: m.id, data: d, summary: new TextDecoder().decode(bytes.subarray(p, e)) }, [d.buffer]);
-    } else if (m.type === 'modes') {
-      const n = ex.daw_modes(m.inst, m.note, p[0], p[1], p[2], p[3]);
-      const d = new Float64Array(mem.buffer, ex.daw_modes_data(), 4 * n).slice();
-      postMessage({ type: 'modes', id: m.id, data: d }, [d.buffer]);
     }
   } catch (err) {
     // a C++ exception stops the WebAssembly call: start a fresh instance so later notes still work
-    postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) });
     try { await load(); } catch (e) { /* reported on the next call */ }
+    postMessage({ type: 'error', id: m.id, message: String(err && err.message || err) });
   }
-};
+}

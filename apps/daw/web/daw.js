@@ -124,9 +124,9 @@ const engine = {
     const fake = {
       postMessage: (m) => setTimeout(() => {
         try {
-          const q = [...m.params, 0, 0, 0, 0];
           if (m.type === 'render') {
-            const f = ex.daw_render(m.inst, m.note, m.vel, m.hold, q[0], q[1], q[2], q[3]);
+            new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+            const f = ex.daw_render(m.inst, m.note, m.vel, m.hold);
             fake.onmessage({ data: { type: 'done', id: m.id, L: new Float32Array(mem.buffer, ex.daw_left(), f).slice(), R: new Float32Array(mem.buffer, ex.daw_right(), f).slice() } });
           } else if (m.type === 'room') {
             const r = m.room, f = ex.daw_room(r.lx, r.ly, r.lz, r.alpha, r.sx, r.sy, r.sz, r.mx, r.my, r.mz, r.facing, r.kind, r.seed, r.inst, r.yaw);
@@ -136,9 +136,6 @@ const engine = {
             for (let b = 0; b < 4; b++) d.set(new Float64Array(mem.buffer, ex.daw_pattern(m.inst, b, m.elev, 72), 72), b * 72);
             const p = ex.daw_radiation(m.inst), bytes = new Uint8Array(mem.buffer); let e = p; while (bytes[e]) e++;
             fake.onmessage({ data: { type: 'pattern', id: m.id, data: d, summary: new TextDecoder().decode(bytes.subarray(p, e)) } });
-          } else {
-            const n = ex.daw_modes(m.inst, m.note, q[0], q[1], q[2], q[3]);
-            fake.onmessage({ data: { type: 'modes', id: m.id, data: new Float64Array(mem.buffer, ex.daw_modes_data(), 4 * n).slice() } });
           }
         } catch (err) { fake.onmessage({ data: { type: 'error', id: m.id, message: String(err) } }); }
       }, 0),
@@ -170,8 +167,8 @@ const engine = {
       this.cache.set(job.key, item);
       this.rendered++; this.ms += d.ms || 0;
       for (const cb of waiting) call(cb, item);
-    } else if (d.type === 'modes' || d.type === 'room' || d.type === 'pattern') {
-      if (job.cb) call(job.cb, d.type === 'modes' ? d.data : d);
+    } else if (d.type === 'room' || d.type === 'pattern') {
+      if (job.cb) call(job.cb, d);
     } else {
       for (const cb of waiting) call(cb, null);
       status(`Could not render ${noteName(job.msg.note)}: ${d.message}`);
@@ -205,10 +202,6 @@ const engine = {
     this.pump();
     return k;
   },
-  modes(inst, note, params, cb) {
-    this.queue.push({ key: 'modes|' + Math.random(), pri: -1e9, cb, msg: { type: 'modes', inst: this.byId[inst].index, note, params } });
-    this.pump();
-  },
   room(spec, cb) {
     this.queue.push({ key: 'room|' + Math.random(), pri: -5e8, cb, msg: { type: 'room', room: spec, params: [] } });
     this.pump();
@@ -220,11 +213,17 @@ const engine = {
   outstanding() { return this.queue.filter((j) => j.msg.type === 'render').length + [...this.jobs.values()].filter((j) => j.msg.type === 'render').length; },
 };
 
+// A pitch moved by octaves into an instrument's range (for notes written for another instrument)
+function fold(p, info) {
+  while (p < info.lowest) p += 12;
+  while (p > info.highest) p -= 12;
+  return clamp(p, info.lowest, info.highest);
+}
 // Note -> render spec: velocity and hold are quantized so that repeated notes share one rendering
 function specFor(track, note) {
   const info = engine.byId[track.inst];
   const spb = 60 / song.tempo;
-  const p = clamp(note.p, info.lowest, info.highest);
+  const p = fold(note.p, info);
   const vel = Math.round(clamp(note.v, 0.05, 1) * 20) / 20;
   let hold = 0;
   if (info.sustained || track.inst === 'piano' || track.inst === 'guitar') hold = Math.max(0.0625, Math.round(note.d * spb * 16) / 16);
@@ -419,11 +418,15 @@ function renderBrowser() {
   list.innerHTML = '';
   for (const c of engine.cat) {
     const row = el('div', 'inst' + (c.id === selInst ? ' on' : ''));
+    row.dataset.inst = c.id;
     const i = el('i'); i.style.background = COLOR[c.id];
     row.append(i, el('span', null, c.name), el('small', null, c.family));
-    row.title = `${c.name}: ${noteName(c.lowest)}-${noteName(c.highest)}. Double-click to add a track.`;
-    row.onclick = () => { selInst = c.id; renderBrowser(); };
+    row.title = `${c.name}: ${noteName(c.lowest)}-${noteName(c.highest)}. Click to select, double-click to add a track, or drag it onto the stage (or onto a player to swap).`;
+    row.draggable = true;
+    // selecting only restyles the rows: rebuilding them here would swallow the second click of a double-click
+    row.onclick = () => { selInst = c.id; for (const r of list.children) r.classList.toggle('on', r.dataset.inst === c.id); renderInspector(); };
     row.ondblclick = () => addTrack(c.id);
+    row.ondragstart = (e) => { selInst = c.id; e.dataTransfer.setData('text/x-audphys-inst', c.id); e.dataTransfer.setData('text/plain', c.name); e.dataTransfer.effectAllowed = 'copy'; };
     list.append(row);
   }
   renderInspector();
@@ -432,7 +435,28 @@ function renderInspector() {
   if (!engine.cat) return;
   const t = track(), box = $('#inspector');
   box.innerHTML = '';
+  // the instrument picked in the list: what it is, and the two things to do with it
+  const pick = engine.byId[selInst];
+  if (pick) {
+    const card = el('div', 'pick');
+    const name = el('div', 'insp-name');
+    const i = el('i'); i.style.background = COLOR[pick.id];
+    name.append(i, el('span', null, pick.name));
+    card.append(name, el('div', 'pick-range', `${pick.family} · ${noteName(pick.lowest)}-${noteName(pick.highest)}`));
+    const acts = el('div', 'pick-acts');
+    const add = el('button', 'sbtn', '+ New track'); add.title = `Add a ${pick.name} track and place it on the stage`;
+    add.onclick = () => addTrack(pick.id);
+    acts.append(add);
+    if (t && t.inst !== pick.id) {
+      const sw = el('button', 'sbtn', `Use on “${t.name}”`); sw.title = `Swap ${t.name}'s instrument for the ${pick.name}; its notes, place and mix stay`;
+      sw.onclick = () => changeInstrument(t, pick.id);
+      acts.append(sw);
+    }
+    card.append(acts);
+    box.append(card);
+  }
   if (!t) return;
+  box.append(el('div', 'pane-sub', 'Selected track'));
   const info = engine.byId[t.inst];
   const name = el('div', 'insp-name');
   const i = el('i'); i.style.background = COLOR[t.inst];
@@ -441,9 +465,34 @@ function renderInspector() {
   const notes = t.clips.reduce((a, c) => a + c.notes.length, 0);
   let ready = 0;
   for (const c of t.clips) for (const n of c.notes) if (engine.cache.has(engine.key(...Object.values(specFor(t, n))))) ready++;
-  const rows = [['Instrument', info.name], ['Range', `${noteName(info.lowest)}-${noteName(info.highest)}`], ['Volume', `${t.vol.toFixed(1)} dB`],
-    ['Pan', t.pan === 0 ? 'C' : (t.pan < 0 ? `L${Math.round(-t.pan * 100)}` : `R${Math.round(t.pan * 100)}`)], ['Clips', t.clips.length], ['Notes rendered', `${ready}/${notes}`]];
+  const changedBuild = info.params.filter((p, k) => p.build && Math.abs(t.params[k] - p.def) > 1e-9).length;
+  const rows = [['Instrument', info.name], ['Range', `${noteName(info.lowest)}-${noteName(info.highest)}`], ['Construction', changedBuild ? `${changedBuild} change${changedBuild > 1 ? 's' : ''}` : 'standard'],
+    ['Volume', `${t.vol.toFixed(1)} dB`], ['Pan', t.pan === 0 ? 'C' : (t.pan < 0 ? `L${Math.round(-t.pan * 100)}` : `R${Math.round(t.pan * 100)}`)], ['Clips', t.clips.length], ['Notes rendered', `${ready}/${notes}`]];
   for (const [k, v] of rows) { const r = el('div', 'insp-row'); r.append(el('span', null, k), el('span', null, String(v))); box.append(r); }
+}
+
+// Swap a track's instrument: notes move by octaves into the new range; place, facing, clips and mix stay
+function changeInstrument(t, inst) {
+  if (!t || t.inst === inst) return;
+  const from = engine.byId[t.inst], to = engine.byId[inst], was = t.name;
+  let moved = 0;
+  for (const c of t.clips) for (const n of c.notes) { const q = fold(n.p, to); if (q !== n.p) { n.p = q; moved++; } }
+  // a name that only says what the instrument was ("Piano", "Grand Piano 2") follows the swap
+  const base = t.name.replace(/\s+\d+$/, '').trim().toLowerCase();
+  const auto = base.length > 0 && from.name.toLowerCase().includes(base);
+  if (auto) {
+    const n = song.tracks.filter((x) => x !== t && x.inst === inst).length;
+    t.name = to.name + (n ? ' ' + (n + 1) : '');
+  }
+  t.inst = inst;
+  t.params = defaults(inst);
+  selInst = inst;
+  roll.scroll = null;
+  ensureAudio(); applyMix();
+  stageIR(t, true);
+  renderAll();
+  changed();
+  status(`${was} is now a ${to.name}${t.name !== was ? ` (renamed ${t.name})` : ''}${moved ? `; ${moved} note${moved > 1 ? 's' : ''} moved by octaves into its range (${noteName(to.lowest)}-${noteName(to.highest)})` : ''}. Rendering its notes.`);
 }
 
 // ================================================================================================
@@ -471,6 +520,9 @@ function renderArrange() {
     ms.append(mb, sb, meter);
     h.append(chip, el('div', 'tname', t.name), ms, el('div', 'tinst', engine.byId[t.inst].name));
     h.onclick = () => selectTrack(ti);
+    h.ondragover = (e) => { if ([...e.dataTransfer.types].includes('text/x-audphys-inst')) { e.preventDefault(); h.classList.add('drop'); } };
+    h.ondragleave = () => h.classList.remove('drop');
+    h.ondrop = (e) => { const inst = e.dataTransfer.getData('text/x-audphys-inst'); h.classList.remove('drop'); if (inst) { e.preventDefault(); selectTrack(ti); changeInstrument(t, inst); } };
     heads.append(h);
     // lane
     const lane = el('div', 'lane' + (ti === selTrack ? ' on' : ''));
@@ -541,30 +593,20 @@ function selectTrack(ti, clipId) {
   else if (!sameTrack) { const c = song.tracks[ti].clips[0]; selClip = c ? c.id : null; }
   selInst = song.tracks[ti].inst;
   renderArrange(); renderBrowser(); renderDock();
-  showModes();
 }
-// Modes of a representative note of the selected track (its clip's first note, or mid-range)
-function showModes(p) {
-  const t = track(); if (!t || !engine.cat) return;
-  const info = engine.byId[t.inst], c = clipOf();
-  if (p == null) p = c && c.notes.length ? c.notes[0].p : Math.round((info.lowest + info.highest) / 2);
-  p = clamp(p, info.lowest, info.highest);
-  engine.modes(t.inst, p, t.params, (d) => {
-    lastModes = d; lastModesTitle = `${info.name} ${noteName(p)}`;
-    $('#modal-title').textContent = `${lastModesTitle} (${d.length / 4} modes)`;
-    if (tab === 'analyzer') drawModal($('#modal'));
-    if (tab === 'device') drawModal($('#modal2'));
-  });
-}
-function addTrack(inst) {
+function addTrack(inst, at) {
   const info = engine.byId[inst];
   const n = song.tracks.filter((t) => t.inst === inst).length;
   const m = song.stage.mic, [fx, fy] = micFacingVec();
-  const pos = { x: clamp(m.x + 2.5 * fx + (Math.random() - 0.5) * 2, 0.6, song.stage.room.w - 0.6), y: clamp(m.y + 2.5 * fy + (Math.random() - 0.5) * 2, 0.6, song.stage.room.d - 0.6) };
+  const pos = at ? { x: clamp(at.x, 0.4, song.stage.room.w - 0.4), y: clamp(at.y, 0.4, song.stage.room.d - 0.4) }
+    : { x: clamp(m.x + 2.5 * fx + (Math.random() - 0.5) * 2, 0.6, song.stage.room.w - 0.6), y: clamp(m.y + 2.5 * fy + (Math.random() - 0.5) * 2, 0.6, song.stage.room.d - 0.6) };
   song.tracks.push({ id: uid++, name: info.name + (n ? ' ' + (n + 1) : ''), inst, vol: -6, pan: 0, mute: false, solo: false, params: defaults(inst), clips: [], pos, facing: faceMic(song.stage, pos) });
   ensureAudio(); applyMix();
   selectTrack(song.tracks.length - 1);
   addClip(song.tracks.length - 1, Math.floor(posBeat / BPB));
+  const t = song.tracks[song.tracks.length - 1];
+  stageIR(t, true);
+  if (mainView === 'stage') selectOnStage({ type: 'track', id: t.id });
   renderStage();
   status(`Added ${info.name}. Draw notes in the piano roll.`);
 }
@@ -639,7 +681,6 @@ function renderDock() {
   if (tab === 'roll') drawRoll();
   if (tab === 'device') renderDevice();
   if (tab === 'mixer') renderMixer();
-  if (tab === 'analyzer') drawModal($('#modal'));
 }
 
 // ================================================================================================
@@ -794,9 +835,8 @@ function drawRoll() {
 }
 
 // ================================================================================================
-// Audition (on-screen and computer keyboards) and the modal spectrum of the last note
+// Audition (on-screen and computer keyboards)
 // ================================================================================================
-let lastModes = null, lastModesTitle = '';
 const held = new Map();
 function audition(p, vel = 0.75, short = false) {
   const t = track(); if (!t || !engine.cat) return;
@@ -816,7 +856,6 @@ function audition(p, vel = 0.75, short = false) {
     if (performance.now() - start > 30) status(`${engine.byId[t.inst].name} ${noteName(p)} computed in ${Math.round(performance.now() - start)} ms`);
   });
   held.set(key, { waiting: !short, voice: null });
-  showModes(p);
 }
 function release(v, inst) {
   if (!v) return;
@@ -829,48 +868,6 @@ function keyUp(p) {
   held.delete(`${p}`);
   if (h.voice) release(h.voice, track().inst);
   else h.waiting = false;
-}
-
-function drawModal(cv) {
-  if (!cv) return;
-  const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
-  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const W = r.width, H = r.height, ml = 34, mb = 18, mt = 8;
-  g.fillStyle = '#0e0f11'; g.fillRect(0, 0, W, H);
-  const f0 = 20, f1 = 20000, x = (f) => ml + (W - ml - 6) * Math.log(f / f0) / Math.log(f1 / f0), y = (db) => mt + (H - mt - mb) * (-db / 60);
-  g.font = '10px Tahoma, sans-serif'; g.fillStyle = '#6f747d';
-  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { g.fillStyle = '#23262b'; g.fillRect(Math.round(x(f)), mt, 1, H - mt - mb); g.fillStyle = '#7c818a'; g.fillText(f >= 1000 ? f / 1000 + 'k' : f, x(f) - 8, H - 5); }
-  for (const db of [0, -20, -40, -60]) { g.fillStyle = '#23262b'; g.fillRect(ml, Math.round(y(db)), W, 1); g.fillStyle = '#7c818a'; g.fillText(db + ' dB', 2, y(db) + 4); }
-  if (!lastModes) { g.fillStyle = '#9aa0a8'; g.font = '12px Tahoma, sans-serif'; g.fillText('Play a note to see its modes', ml + 12, mt + 24); return; }
-  const tcol = (t) => {
-    const u = clamp(Math.log(t / 0.05) / Math.log(400), 0, 1);  // 0.05 s .. 20 s
-    const stops = [[255, 107, 107], [255, 210, 74], [142, 245, 166], [90, 200, 255]];
-    const k = Math.min(2, Math.floor(u * 3)), w = u * 3 - k;
-    const c = stops[k].map((a, i) => Math.round(a + (stops[k + 1][i] - a) * w));
-    return `rgb(${c})`;
-  };
-  for (let i = 0; i < lastModes.length; i += 4) {
-    const hz = lastModes[i], t60 = lastModes[i + 1], db = Math.max(-60, lastModes[i + 2]), part = lastModes[i + 3];
-    if (hz < f0 || hz > f1) continue;
-    const X = Math.round(x(hz)) + 0.5;
-    g.strokeStyle = tcol(t60); g.lineWidth = part ? 1 : 2;
-    g.beginPath(); g.moveTo(X, y(-60)); g.lineTo(X, y(db)); g.stroke();
-    g.fillStyle = part ? '#ff9f5a' : '#8ef5a6';
-    g.beginPath(); g.arc(X, y(db), part ? 2 : 2.6, 0, 7); g.fill();
-  }
-}
-for (const id of ['#modal']) {
-  const cv = $(id);
-  cv.addEventListener('pointermove', (e) => {
-    if (!lastModes) return;
-    const r = cv.getBoundingClientRect(), W = r.width, ml = 34;
-    const f = 20 * Math.pow(1000, (e.clientX - r.left - ml) / (W - ml - 6));
-    let best = -1, bd = 1e9;
-    for (let i = 0; i < lastModes.length; i += 4) { const d = Math.abs(Math.log(lastModes[i] / f)); if (d < bd) { bd = d; best = i; } }
-    if (best >= 0 && bd < 0.05) $('#modal-title').textContent = `${lastModesTitle}: mode at ${lastModes[best].toFixed(1)} Hz, ${lastModes[best + 2].toFixed(1)} dB, rings ${lastModes[best + 1] >= 99 ? '>99' : lastModes[best + 1].toFixed(2)} s (T60)${lastModes[best + 3] ? ', body' : ''}`;
-  });
 }
 
 // ================================================================================================
@@ -890,6 +887,9 @@ function knobSvg(u, color) {
     <line x1="32" y1="31" x2="${32 + 16 * Math.cos(rad(a))}" y2="${31 + 16 * Math.sin(rad(a))}" stroke="#141414" stroke-width="3" stroke-linecap="round"/></svg>`;
 }
 function fmtParam(p, v) {
+  if (p.choices) return p.choices.split('|')[Math.round(v)] || '';
+  if (p.unit === 'm') return (1000 * v).toFixed(0) + ' mm';
+  if (p.unit === 'mm') return v.toFixed(1) + ' mm';
   if (p.unit === 'eta') return v.toExponential(1);
   if (p.unit === 'x') return v.toFixed(2) + '×';
   if (p.unit === 'cents') return v.toFixed(1) + ' ct';
@@ -905,10 +905,9 @@ function renderDevice() {
   const dev = el('div', 'device');
   const rack = el('div', 'rack');
   const title = el('div', 'rack-title');
-  title.append(el('b', null, info.name), el('small', null, `${t.name} · ${noteName(info.lowest)}-${noteName(info.highest)}`));
+  title.append(instrumentSelect(t), el('small', null, `${t.name} · ${noteName(info.lowest)}-${noteName(info.highest)}`));
   rack.append(title);
-  const knobs = knobRow(t);
-  rack.append(knobs);
+  rack.append(controlsOf(t));
   // audition keyboard: two octaves inside the range
   const kb = el('div', 'kbd');
   const span = 25;
@@ -933,20 +932,94 @@ function renderDevice() {
   hi.onclick = () => { kbdBase = Math.min(info.highest - span + 1, kbdBase + 12); renderDevice(); };
   nav.append(lo, hi, el('span', 'hint', 'The keyboard plays the selected track. Taller key press = louder.'));
   rack.append(nav);
-  const side = el('div', 'side-modal');
-  side.append(el('p', 'about', info.about));
-  side.append(el('h4', null, 'Modes of the last note played (colour = ring time, short red to long blue)'));
-  const cv = el('canvas'); cv.id = 'modal2'; side.append(cv);
+  const side = el('div', 'side-about');
+  side.append(el('h4', null, `How the ${info.name.toLowerCase()} is built`), el('p', 'about', info.about));
   dev.append(rack, side);
   view.append(dev);
-  requestAnimationFrame(() => drawModal(cv));
+}
+
+// A drop-down that swaps the track's instrument
+function instrumentSelect(t) {
+  const sel = el('select', 'inst-select'); sel.setAttribute('aria-label', 'Instrument of this track');
+  for (const c of engine.cat) { const o = el('option', null, c.name); o.value = c.id; if (c.id === t.inst) o.selected = true; sel.append(o); }
+  sel.onchange = () => changeInstrument(t, sel.value);
+  return sel;
+}
+
+// The instrument's controls in two groups: how it is built, and how it is played
+function controlsOf(t) {
+  const info = engine.byId[t.inst];
+  const box = el('div', 'controls');
+  const group = (title, build) => {
+    const idx = info.params.map((p, k) => k).filter((k) => !!info.params[k].build === build);
+    if (!idx.length) return;
+    const g = el('div', 'ctl-group' + (build ? ' build' : ''));
+    const head = el('div', 'ctl-head');
+    head.append(el('span', null, title));
+    if (build) {
+      const reset = el('button', 'sbtn mini', 'Standard'); reset.title = 'Back to the standard construction';
+      reset.onclick = () => { for (const k of idx) t.params[k] = info.params[k].def; paramsChanged(t, true); refreshControls(t); };
+      head.append(reset);
+    }
+    g.append(head);
+    const row = el('div', 'knobs');
+    for (const k of idx) row.append(info.params[k].choices ? choiceEl(t, k) : knobEl(t, k));
+    g.append(row);
+    if (build) g.append(el('p', 'ctl-note', 'Every note is retuned for the new construction.' + (t.inst === 'timpani' ? ' A changed drum is designed in your browser: a few seconds per note the first time.' : '')));
+    box.append(g);
+  };
+  group('Construction', true);
+  group('Playing', false);
+  return box;
+}
+function refreshControls(t) {
+  for (const id of ['#co-mods', '#view-device']) {
+    const old = document.querySelector(id + ' .controls');
+    if (old) old.replaceWith(controlsOf(t));
+  }
+  renderInspector();
+}
+function knobEl(t, i) {
+  const info = engine.byId[t.inst], p = info.params[i];
+  const k = el('div', 'knob');
+  const holder = el('div'); const out = el('output');
+  const draw = () => { const u = (t.params[i] - p.lo) / (p.hi - p.lo); holder.innerHTML = knobSvg(u, COLOR[t.inst]); out.textContent = fmtParam(p, t.params[i]); };
+  draw();
+  k.append(holder, el('label', null, p.name), out);
+  holder.addEventListener('pointerdown', (e) => {
+    holder.setPointerCapture(e.pointerId);
+    const y0 = e.clientY, v0 = t.params[i];
+    holder.onpointermove = (mv) => { t.params[i] = clamp(v0 + ((y0 - mv.clientY) / 160) * (p.hi - p.lo) * (mv.shiftKey ? 0.2 : 1), p.lo, p.hi); draw(); };
+    holder.onpointerup = () => { holder.onpointermove = null; if (t.params[i] !== v0) paramsChanged(t, p.build); };
+  });
+  holder.ondblclick = () => { t.params[i] = p.def; draw(); paramsChanged(t, p.build); };
+  holder.title = `${p.name}: drag up or down (Shift for fine), double-click for the standard value`;
+  return k;
+}
+function choiceEl(t, i) {
+  const p = engine.byId[t.inst].params[i];
+  const k = el('div', 'choice');
+  const seg = el('div', 'seg');
+  p.choices.split('|').forEach((name, v) => {
+    const b = el('button', 'segb' + (Math.round(t.params[i]) === v ? ' on' : ''), name);
+    b.onclick = () => {
+      if (Math.round(t.params[i]) === v) return;
+      t.params[i] = v;
+      for (const x of seg.children) x.classList.toggle('on', x === b);
+      paramsChanged(t, true);
+    };
+    seg.append(b);
+  });
+  k.append(seg, el('label', null, p.name));
+  return k;
 }
 let paramTimer = null;
-function paramsChanged(t) {
+function paramsChanged(t, build) {
   clearTimeout(paramTimer);
-  paramTimer = setTimeout(() => { prefetch(); renderInspector(); showModes(); }, 150);
+  paramTimer = setTimeout(() => { prefetch(); renderInspector(); }, 150);
   changed(false);
-  status(`${t.name}: parameters changed; re-rendering its notes`);
+  status(build ? `${t.name}: new construction; retuning and re-rendering its notes${t.inst === 'timpani' ? ' (designing the drum: a few seconds per note)' : ''}`
+    : `${t.name}: playing changed; re-rendering its notes`);
 }
 
 // ================================================================================================
@@ -1301,6 +1374,8 @@ function renderCallout() {
   sb.onclick = () => { t.solo = !t.solo; applyMix(); renderCallout(); renderArrange(); changed(false); };
   head.append(chip, name, mb, sb);
   top.append(head);
+  const irow = el('div', 'co-row'); const il = el('label', null, 'Instrument'); const isel = instrumentSelect(t);
+  isel.id = 'co-instrument'; il.htmlFor = 'co-instrument'; irow.append(il, isel); top.append(irow);
   top.append(sliderRow('Volume', -40, 6, 0.5, t.vol, (v) => (v > 0 ? '+' : '') + v.toFixed(1) + ' dB', (v) => { t.vol = v; applyMix(); }, () => { renderMixer(); changed(false); }));
   const mrow = el('div', 'co-row'); mrow.append(el('label', null, 'Level'));
   const meter = el('div', 'co-meter'); meter.append(el('b')); meter.id = 'co-meter'; mrow.append(meter); top.append(mrow);
@@ -1332,7 +1407,7 @@ function renderCallout() {
   actions.append(add, aud, del);
   top.append(clips, actions);
   // ---- Instrument modifications
-  bottom.append(knobRow(t));
+  bottom.append(controlsOf(t));
   const radP = el('p', 'about'); radP.id = 'co-radiation';
   const pat = patternOf(t);
   radP.textContent = 'Radiation: ' + (pat && pat.summary ? pat.summary : '…') + ' Solid outline on the floor: 4 kHz; dashed: 250 Hz; a circle is an omni source.';
@@ -1380,28 +1455,6 @@ function updateRoomRead() {
   const ey = 0.161 * V / (-S * Math.log(1 - R.alpha)), sab = 0.161 * V / (S * R.alpha);
   const dc = 0.057 * Math.sqrt(V / ey);
   r.textContent = `Volume ${V.toFixed(0)} m³ · reverberation time ${ey.toFixed(2)} s (Eyring), ${sab.toFixed(2)} s (Sabine) · beyond ${dc.toFixed(1)} m from a player the room is louder than the direct sound`;
-}
-
-function knobRow(t) {
-  const info = engine.byId[t.inst];
-  const knobs = el('div', 'knobs');
-  info.params.forEach((p, i) => {
-    const k = el('div', 'knob');
-    const holder = el('div'); const out = el('output');
-    const draw = () => { const u = (t.params[i] - p.lo) / (p.hi - p.lo); holder.innerHTML = knobSvg(u, COLOR[t.inst]); out.textContent = fmtParam(p, t.params[i]); };
-    draw();
-    k.append(holder, el('label', null, p.name), out);
-    holder.addEventListener('pointerdown', (e) => {
-      holder.setPointerCapture(e.pointerId);
-      const y0 = e.clientY, v0 = t.params[i];
-      holder.onpointermove = (mv) => { t.params[i] = clamp(v0 + ((y0 - mv.clientY) / 160) * (p.hi - p.lo) * (mv.shiftKey ? 0.2 : 1), p.lo, p.hi); draw(); };
-      holder.onpointerup = () => { holder.onpointermove = null; paramsChanged(t); };
-    });
-    holder.ondblclick = () => { t.params[i] = p.def; draw(); paramsChanged(t); };
-    holder.title = `${p.name}: drag up or down (Shift for fine), double-click for the default`;
-    knobs.append(k);
-  });
-  return knobs;
 }
 
 function setRoomOn(on) {
@@ -1480,6 +1533,24 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
   svg.addEventListener('pointerup', end);
   svg.addEventListener('pointercancel', end);
   new ResizeObserver(() => renderStage()).observe(svg);
+  // an instrument dragged from the list: onto a player, it swaps; onto the floor, it joins the stage there
+  const instOf = (e) => (e.dataTransfer && [...e.dataTransfer.types].includes('text/x-audphys-inst'));
+  svg.addEventListener('dragover', (e) => {
+    if (!instOf(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    const k = e.target.closest('[data-kind="inst"]');
+    for (const g of svg.querySelectorAll('.st-inst')) g.classList.toggle('drop', g === k);
+  });
+  svg.addEventListener('dragleave', () => { for (const g of svg.querySelectorAll('.st-inst.drop')) g.classList.remove('drop'); });
+  svg.addEventListener('drop', (e) => {
+    const inst = e.dataTransfer.getData('text/x-audphys-inst');
+    if (!inst || !engine.byId[inst]) return;
+    e.preventDefault();
+    const k = e.target.closest('[data-kind="inst"]');
+    if (k) { const t = song.tracks.find((x) => String(x.id) === k.dataset.id); if (t) { selectOnStage({ type: 'track', id: t.id }); changeInstrument(t, inst); } return; }
+    const G = stageGeom(), r = svg.getBoundingClientRect();
+    addTrack(inst, { x: G.x(e.clientX - r.left), y: G.y(e.clientY - r.top) });
+  });
 }
 function refreshReadout() {
   if (!stageSel) return;
@@ -1549,7 +1620,7 @@ window.addEventListener('keyup', (e) => {
   const i = KEYS.indexOf(e.key.toLowerCase());
   if (i >= 0) { down.delete(i); keyUp(octave + i); }
 });
-window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); if (tab === 'analyzer') drawModal($('#modal')); });
+window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); });
 
 async function boot() {
   song = demoSong();
@@ -1567,7 +1638,10 @@ async function boot() {
     $('#lcd-status').textContent = 'engine error';
     return;
   }
-  for (const t of song.tracks) if (!t.params || t.params.length !== engine.byId[t.inst].params.length) t.params = defaults(t.inst);
+  for (const t of song.tracks) {
+    const d = defaults(t.inst);
+    t.params = Array.isArray(t.params) ? d.map((v, k) => (k < t.params.length ? t.params[k] : v)) : d;
+  }
   if (!song.stage) song.stage = defaultStage();
   song.tracks.forEach((t, i) => { if (!t.pos) t.pos = arcPosition(song.stage, i, song.tracks.length); if (t.facing == null) t.facing = faceMic(song.stage, t.pos); });
   $('#room-on').checked = song.stage.on;
@@ -1577,7 +1651,6 @@ async function boot() {
   const reset = el('button', 'sbtn', 'Reload demo'); reset.title = 'Discard edits and reload the demo song';
   reset.onclick = () => { if (playing) pause(); try { localStorage.removeItem('audphys-studio-song'); } catch (e) { /* ignore */ } song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
   document.querySelector('.arr-toolbar .spacer').before(reset);
-  showModes();
   status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
   prefetch();
 }

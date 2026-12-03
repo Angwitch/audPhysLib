@@ -13,6 +13,14 @@ python3 verification/analyze_wavs.py samples verification/report_wavs.md
 
 Requires numpy and scipy. Each script exits non-zero if any check fails.
 
+The studio's instruments (apps/daw) are checked natively by `daw_render_check`, which measures the pitch in
+rendered notes; `report_builds.txt` holds its output for the standard instruments, every note of the
+guitar, and every construction control at both ends of its range:
+
+```
+(./build/daw_render_check; ./build/daw_render_check guitar-frets; ./build/daw_render_check builds)
+```
+
 | Script | What it checks | Reference |
 |---|---|---|
 | `verify_scipy.py` | Bessel J, Y (11 orders incl. negative/fractional, x = 0.01 to 3000) | `scipy.special.jv`, `yv` |

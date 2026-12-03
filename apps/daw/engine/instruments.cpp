@@ -61,22 +61,23 @@ void scale(Stereo& s, double g) {
 	for (auto& v : s.right) v = float(v * g);
 }
 
-std::vector<Mode> mode_list(const ModalModel& m, const Point& excite, const Point& listen, int part, double max_hz = 20000.0) {
-	std::vector<Mode> out;
-	double top = 0.0;
-	std::vector<double> amp;
-	for (std::size_t n = 0; n < m.count(); ++n) {
-		const double a = std::abs(m.shape(n, excite) * m.shape(n, listen)) / (m.modal_mass(n) * std::max(m.omega(n), 1.0));
-		amp.push_back(a);
-		top = std::max(top, a);
-	}
-	for (std::size_t n = 0; n < m.count(); ++n) {
-		const double hz = m.omega(n) / (2 * PI);
-		if (hz > max_hz) break;
-		out.push_back({ hz, m.decay_rate(n) > 0 ? std::log(1000.0) / m.decay_rate(n) : 99.0,
-		                20.0 * std::log10(std::max(amp[n] / std::max(top, 1e-300), 1e-6)), part });
-	}
-	return out;
+// Frequency of the strongest spectral peak within 3% of f0, in the window [from, from + len] seconds
+double peak_hz(const std::vector<float>& y, double f0, double from, double len) {
+	const std::size_t a = samples(from), n = std::min(y.size() - a, samples(len));
+	std::vector<double> x(n);
+	const auto w = fourier::window(fourier::Window::Hann, n);
+	for (std::size_t k = 0; k < n; ++k) x[k] = y[a + k] * w[k];
+	std::size_t N = 1;
+	while (N < 8 * n) N *= 2;
+	x.resize(N, 0.0);
+	const auto X = fourier::rfft(x);
+	const double df = RATE / double(N);
+	std::size_t best = 0;
+	double bv = -1;
+	for (std::size_t k = std::size_t(f0 * 0.97 / df); k <= std::size_t(f0 * 1.03 / df); ++k)
+		if (std::abs(X[k]) > bv) { bv = std::abs(X[k]); best = k; }
+	const double l = std::abs(X[best - 1]), c = std::abs(X[best]), r = std::abs(X[best + 1]);
+	return (double(best) + 0.5 * (l - r) / (l - 2 * c + r)) * df;
 }
 
 Stereo from_channels(const std::vector<std::vector<float>>& y) {
@@ -89,23 +90,28 @@ Stereo from_channels(const std::vector<std::vector<float>>& y) {
 // ======================================================================================================
 // Piano: three hinged stiff steel strings per note (two in the bass), struck by a felt hammer
 // (Chaigne & Askenfelt's nonlinear felt law). Sound: the force the strings put on the bridge.
+// Construction: string length and tension scale the whole stringing; the string's mass per length is
+// then solved for the note (as a piano designer picks the wire gauge), so the piano stays in tune.
 // ======================================================================================================
 struct PianoString { double L, T, mu, r_core, r_out; bool wound; };
 
-PianoString piano_string(int n) {
+PianoString piano_string(int n, double length_scale = 1.0, double tension_scale = 1.0) {
 	const double f = note_hz(n);
 	PianoString s;
 	s.wound = n < 46;
-	s.L = std::min(1.45, 0.62 * std::pow(2.0, (60 - n) / 13.3));                    // speaking length
-	s.T = n >= 48 ? 700.0 + 2.0 * (n - 60) : 676.0 + 45.0 * (48 - n);               // tension [N]
+	s.L = std::min(1.45, 0.62 * std::pow(2.0, (60 - n) / 13.3)) * length_scale;     // speaking length
+	s.T = (n >= 48 ? 700.0 + 2.0 * (n - 60) : 676.0 + 45.0 * (48 - n)) * tension_scale;  // tension [N]
 	s.mu = s.T / std::pow(2.0 * s.L * f, 2.0);
 	s.r_core = s.wound ? 0.45e-3 + 0.015e-3 * (46 - n) : std::sqrt(s.mu / (7850.0 * PI));
 	// stiffness raises the fundamental by sqrt(1 + B), B = pi^3 E r^4 / (4 T L^2): a piano tuner would
-	// compensate, so the flexible-string frequency is set that much lower (two passes: r depends on mu)
-	for (int pass = 0; pass < 2; ++pass) {
+	// compensate, so the flexible-string frequency is set that much lower (repeated: r depends on mu)
+	for (int pass = 0; pass < 40; ++pass) {
 		const double B = PI * PI * PI * 2.0e11 * std::pow(s.r_core, 4) / (4.0 * s.T * s.L * s.L);
-		s.mu = s.T / std::pow(2.0 * s.L * f / std::sqrt(1.0 + B), 2.0);
+		const double mu = s.T / std::pow(2.0 * s.L * f / std::sqrt(1.0 + B), 2.0);
+		const bool done = std::abs(mu - s.mu) < 1e-12 * mu;
+		s.mu = mu;
 		if (!s.wound) s.r_core = std::sqrt(s.mu / (7850.0 * PI));
+		if (done) break;
 	}
 	s.r_out = s.wound ? std::sqrt(s.mu / (8500.0 * PI)) : s.r_core;
 	return s;
@@ -119,8 +125,7 @@ Felt piano_hammer(int n) {
 	return { std::exp(lerp(std::log(2.97e-3), std::log(2.2e-3), t)), std::exp(lerp(std::log(4.5e9), std::log(2.6e10), t)), lerp(2.5, 3.0, t) };
 }
 
-ModalModel piano_model(int n, double detune_cents) {
-	PianoString s = piano_string(n);
+ModalModel piano_model(int n, const PianoString& s, double detune_cents) {
 	const double T = s.T * std::pow(2.0, 2.0 * detune_cents / 1200.0);
 	const strings::String str(s.L, s.mu, T, s.r_out, { 2.0e11, 1.0 });
 	ModalModel m = strings::stiff_modal_model(str, s.r_core, Air(), 2 * PI * std::min(9000.0, 40.0 * note_hz(n) + 2000.0));
@@ -131,14 +136,16 @@ ModalModel piano_model(int n, double detune_cents) {
 
 Stereo piano(int n, double vel, double hold, const double* P) {
 	const double hardness = P[0], beta = P[1], detune = P[2];
-	const PianoString s = piano_string(n);
-	const Felt felt = piano_hammer(n);
+	const PianoString s = piano_string(n, P[3], P[4]);
+	Felt felt = piano_hammer(n);
+	felt.mass *= P[6];
 	const double speed = 0.4 + 4.6 * vel * vel;
-	const int unison = s.wound ? 2 : 3;
+	const int choice = int(std::lround(P[5]));
+	const int unison = choice == 0 ? 1 : (choice == 1 || s.wound ? 2 : 3);
 	Instrument ins(RATE);
 	for (int u = 0; u < unison; ++u) {
-		const double cents = unison == 3 ? (u - 1) * detune : (u == 0 ? -0.5 : 0.5) * detune;
-		const auto p = ins.add_part(piano_model(n, cents));
+		const double cents = unison == 3 ? (u - 1) * detune : (unison == 2 ? (u == 0 ? -0.5 : 0.5) * detune : 0.0);
+		const auto p = ins.add_part(piano_model(n, s, cents));
 		ins.add<Hammer>(ins.at(p, { beta * s.L }), felt.mass, felt.K * hardness, felt.p, speed);
 		const double dx = 0.004 * s.L;
 		ins.add_pickup(ins.at(p, { s.L - dx }), Measure::Displacement, s.T / dx);
@@ -152,22 +159,31 @@ Stereo piano(int n, double vel, double hold, const double* P) {
 	return out;
 }
 
-std::vector<Mode> piano_modes(int n, const double* P) {
-	const PianoString s = piano_string(n);
-	return mode_list(piano_model(n, 0.0), { P[1] * s.L }, { s.L * 0.996 }, 0, 12000.0);
-}
-
 // ======================================================================================================
 // Classical guitar: nylon strings (approximate D'Addario EJ45 tensions) on a 650 mm scale, each free at
 // the bridge end and joined there to the braced spruce top (finite elements, tables.cpp). Sound: two
 // microphones 0.5 m in front of the top, hearing every top mode, plus (blend) the string's own motion.
+// Construction: string tension, scale length, the top's wood and thickness. The top's modes are scaled
+// from the table (a plate whose thickness, stiffness and density change uniformly keeps its mode shapes:
+// frequencies go as h sqrt(E / rho), modal masses as rho h, static compliance as 1 / (E h^3)).
 // ======================================================================================================
 struct GuitarStringSpec { int open; double tension, radius; bool wound; };
 const GuitarStringSpec GUITAR[6] = {
 	{ 40, 69.9, 0.55e-3, true }, { 45, 69.7, 0.45e-3, true }, { 50, 69.1, 0.37e-3, true },
 	{ 55, 57.8, 0.51e-3, false }, { 59, 57.4, 0.41e-3, false }, { 64, 72.2, 0.36e-3, false } };
-const double GUITAR_SCALE = 0.65;
-const double GUITAR_TUNE[6] = { 8.75, 51.87, -2.37, 1.57, 14.73, 2.60 };  // cents, measured with render_check
+// Open-string tension corrections measured with render_check at the default build [cents]: the top pulls
+// each string slightly flat. They calibrate the computed pull (guitar_tension below).
+const double GUITAR_TUNE[6] = { 8.75, 51.87, -2.37, 1.57, 14.73, 2.60 };
+
+struct GuitarBuild {
+	double tension = 1.0, scale = 0.65, thickness = 1.0;
+	int wood = 0;  // 0 spruce (the table: E_L 12 GPa, 420 kg/m^3), 1 western red cedar (7.7 GPa, 370 kg/m^3)
+	double freq() const { const double r = wood ? (7.7 / 12.0) / (370.0 / 420.0) : 1.0; return thickness * std::sqrt(r); }
+	double mass() const { return (wood ? 370.0 / 420.0 : 1.0) * thickness; }
+	double compliance() const { return 1.0 / ((wood ? 7.7 / 12.0 : 1.0) * std::pow(thickness, 3)); }
+	bool operator<(const GuitarBuild& o) const { return std::tie(tension, scale, thickness, wood) < std::tie(o.tension, o.scale, o.thickness, o.wood); }
+};
+GuitarBuild guitar_build(const double* P) { GuitarBuild b; b.tension = P[3]; b.scale = P[4]; b.wood = int(std::lround(P[5])); b.thickness = P[6]; return b; }
 
 int guitar_string_for(int n) {
 	for (int s = 5; s >= 0; --s)
@@ -175,57 +191,143 @@ int guitar_string_for(int n) {
 	return 0;
 }
 
-ModalModel guitar_string(int n, int s, double damping) {
+// Compliance of the top at saddle s for a force at angular frequency w (no losses): the modes in the
+// table plus the static compliance they leave out
+double guitar_top_compliance(int s, double w, const GuitarBuild& b) {
+	using namespace tables;
+	double c = guitar_compliance[s * GUITAR_SADDLES + s] * b.compliance();
+	for (int k = 0; k < guitar_body_count; ++k) {
+		const double phi = guitar_body[k].phi[s], m = guitar_body[k].mass * b.mass(), wk = guitar_body[k].omega * b.freq();
+		c += phi * phi / (m * (wk * wk - w * w)) - phi * phi / (m * wk * wk);
+	}
+	return c;
+}
+
+// Pitch of a string of length L, tension T, mass mu, fixed at the nut and resting on the top: the end
+// condition tan(kL) = -w Z0 C(w) (a compliant top lets the end move, which lowers the pitch)
+double guitar_coupled_hz(int s, double L, double T, double mu, const GuitarBuild& b) {
+	const double c = std::sqrt(T / mu), Z0 = std::sqrt(T * mu);
+	double w = PI * c / L;
+	for (int it = 0; it < 80; ++it) w = (c / L) * (PI - std::atan(w * Z0 * guitar_top_compliance(s, w, b)));
+	return w / (2 * PI);
+}
+
+// Tension that puts note n in tune on string s, from the computed pull. Open strings also take the small
+// difference between computation and measurement found on the open strings of the default guitar (a
+// resonance of the top is close to them).
+double guitar_tension_computed(int n, int s, const GuitarBuild& b, double L, double mu) {
 	const auto& g = GUITAR[s];
-	const double fret = std::max(0, n - g.open);
-	const double L = GUITAR_SCALE * std::pow(2.0, -fret / 12.0), f0 = note_hz(g.open);
-	const double mu = g.tension / std::pow(2.0 * GUITAR_SCALE * f0, 2.0);
-	const double eta = (g.wound ? 8e-4 : 4e-4) * damping;
-	// tuned by ear: the top pulls each open string slightly flat (most the low E, close to the top's
-	// lowest mode); the tension is raised by the measured amount, as a player tunes
-	const double T = g.tension * std::pow(2.0, 2.0 * GUITAR_TUNE[s] / 1200.0);
-	const strings::String str(L, mu, T, g.radius, { 5e9, 5e9 * eta });
+	auto cents = [&](double T) { return 1200.0 * std::log2(guitar_coupled_hz(s, L, T, mu, b) / note_hz(n)); };
+	static double offset[6];
+	static bool calibrated = false;
+	if (!calibrated) {
+		const GuitarBuild d;
+		for (int k = 0; k < 6; ++k) {
+			const double m0 = GUITAR[k].tension / std::pow(2.0 * d.scale * note_hz(GUITAR[k].open), 2.0);
+			offset[k] = 1200.0 * std::log2(guitar_coupled_hz(k, d.scale, GUITAR[k].tension * std::pow(2.0, 2.0 * GUITAR_TUNE[k] / 1200.0), m0, d) /
+			                               note_hz(GUITAR[k].open));
+		}
+		calibrated = true;
+	}
+	const double target = n == g.open ? offset[s] : 0.0;
+	double T = g.tension * b.tension;  // a rigid top would need exactly the set's tension
+	for (int it = 0; it < 40; ++it) {
+		const double e = cents(T) - target;
+		if (std::abs(e) < 1e-3) break;
+		T *= std::pow(2.0, -2.0 * e / 1200.0);
+	}
+	return T;
+}
+
+// Stopped length and mass per length (one gauge per string, chosen for the open note at the set's tension)
+void guitar_geometry(int n, int s, const GuitarBuild& b, double& L, double& mu) {
+	const auto& g = GUITAR[s];
+	L = b.scale * std::pow(2.0, -double(std::max(0, n - g.open)) / 12.0);
+	mu = g.tension * b.tension / std::pow(2.0 * b.scale * note_hz(g.open), 2.0);
+}
+
+ModalModel guitar_string(int s, double damping, double L, double mu, double T) {
+	const double eta = (GUITAR[s].wound ? 8e-4 : 4e-4) * damping;
+	const strings::String str(L, mu, T, GUITAR[s].radius, { 5e9, 5e9 * eta });
 	return strings::modal_model(str, Air(), 2 * PI * 8000.0, strings::End::Free, strings::End::Fixed);  // x = 0 at the bridge
 }
 
-ModalModel guitar_top() {
+Stereo guitar_play(int n, int s, double T, const GuitarBuild& b, const double* P, double vel, double hold, double seconds);
+
+// Near a resonance of the top the computed pull is only approximate, so the note is then tuned as a
+// player would: plucked, its pitch measured, the tension corrected (at most twice; the result is kept)
+double guitar_tension(int n, int s, const GuitarBuild& b) {
+	static std::map<std::pair<int, GuitarBuild>, double> cache;
+	const auto key = std::make_pair(n, b);
+	if (auto it = cache.find(key); it != cache.end()) return it->second;
+	double L, mu;
+	guitar_geometry(n, s, b, L, mu);
+	double T = guitar_tension_computed(n, s, b, L, mu);
+	const double play[MAX_PARAMS] = { 0.15, 0.35, 1.0, b.tension, b.scale, double(b.wood), b.thickness, 0.0 };
+	const double f = note_hz(n);
+	double Tprev = 0.0, fprev = 0.0;
+	for (int step = 0; step < 2; ++step) {
+		const double fm = peak_hz(guitar_play(n, s, T, b, play, 0.8, 0.5, 0.7).left, f, 0.05, 0.6);
+		if (!(std::abs(1200.0 * std::log2(fm / f)) > 0.2)) break;
+		const double next = step == 0 || std::abs(fm - fprev) < 1e-9 ? T * (f / fm) * (f / fm)
+		                                                              : T + (f - fm) * (T - Tprev) / (fm - fprev);
+		Tprev = T;
+		fprev = fm;
+		T = next;
+	}
+	if (cache.size() > 2000) cache.clear();
+	cache[key] = T;
+	return T;
+}
+
+ModalModel guitar_top(const GuitarBuild& b) {
 	using namespace tables;
 	std::vector<double> w, a, m;
 	// the tables carry a loss factor of 0.015; a finished, varnished top measures Q ~ 15-40, so 0.035 is used
-	for (int k = 0; k < guitar_body_count; ++k) { w.push_back(guitar_body[k].omega); a.push_back(guitar_body[k].decay * 0.035 / 0.015); m.push_back(guitar_body[k].mass); }
+	for (int k = 0; k < guitar_body_count; ++k) {
+		w.push_back(guitar_body[k].omega * b.freq());
+		a.push_back(guitar_body[k].decay * 0.035 / 0.015 * b.freq());
+		m.push_back(guitar_body[k].mass * b.mass());
+	}
 	ModalModel model(w, a, m, [](std::size_t n, const Point& p) {
 		const int k = int(std::lround(p.x));
 		return (k >= 0 && k < GUITAR_SADDLES) ? guitar_body[n].phi[k] : 0.0;
 	});
-	model.set_static_compliance([](const Point& p, const Point& q) {
+	const double cs = b.compliance();
+	model.set_static_compliance([cs](const Point& p, const Point& q) {
 		const int i = int(std::lround(p.x)), j = int(std::lround(q.x));
-		return guitar_compliance[i * GUITAR_SADDLES + j];
+		return guitar_compliance[i * GUITAR_SADDLES + j] * cs;
 	});
 	return model;
 }
 
-// The top's sound field, stored per mode for the two microphone positions
+// The top's sound field, stored per mode for the two microphone positions. A scaled top moves its modes
+// to other frequencies; their sound per unit velocity is taken to scale with frequency (a small source
+// radiates in proportion to its acceleration).
 class StoredField : public acoustics::Radiator {
 public:
+	explicit StoredField(double freq_scale) : k(freq_scale) {}
 	void field(std::size_t n, double, const Point& x, acoustics::Complex& p, std::array<acoustics::Complex, 3>& g) const override {
 		const int mic = x.x < 0 ? 0 : 1;
 		const double* f = tables::guitar_body[n].field[mic];
-		p = { f[0], f[1] };
-		g = { acoustics::Complex(f[2], f[3]), acoustics::Complex(f[4], f[5]), acoustics::Complex(f[6], f[7]) };
+		p = k * acoustics::Complex(f[0], f[1]);
+		g = { k * acoustics::Complex(f[2], f[3]), k * acoustics::Complex(f[4], f[5]), k * acoustics::Complex(f[6], f[7]) };
 	}
 	Point reference() const override { return { tables::guitar_centre[0], tables::guitar_centre[1], tables::guitar_centre[2] }; }
 	std::size_t modes() const override { return std::size_t(tables::guitar_body_count); }
+private:
+	double k;
 };
 
-Stereo guitar(int n, double vel, double hold, const double* P) {
+Stereo guitar_play(int n, int s, double T, const GuitarBuild& b, const double* P, double vel, double hold, double seconds) {
 	const double where = P[0], blend = P[1], damping = P[2];
-	const int s = guitar_string_for(n);
-	const double L = GUITAR_SCALE * std::pow(2.0, -double(std::max(0, n - GUITAR[s].open)) / 12.0);
+	double L, mu;
+	guitar_geometry(n, s, b, L, mu);
 	Instrument ins(RATE);
-	const auto str = ins.add_part(guitar_string(n, s, damping));
-	const auto body = ins.add_part(guitar_top());
+	const auto str = ins.add_part(guitar_string(s, damping, L, mu, T));
+	const auto body = ins.add_part(guitar_top(b));
 	ins.connect(ins.at(str, { 0.0 }), ins.at(body, { double(s), 0, 0 }));
-	ins.set_radiator(body, std::make_shared<StoredField>());
+	ins.set_radiator(body, std::make_shared<StoredField>(b.freq()));
 	for (int c = 0; c < 2; ++c) {
 		acoustics::Microphone mic;
 		mic.position = { tables::guitar_mic[c][0], tables::guitar_mic[c][1], tables::guitar_mic[c][2] };
@@ -235,49 +337,61 @@ Stereo guitar(int n, double vel, double hold, const double* P) {
 		ins.add_pickup(ins.at(str, { 0.03 * L }), Measure::Velocity, 0.02 * blend, std::size_t(c));
 	}
 	ins.pluck(ins.at(str, { where * L }), (0.4 + 2.6 * vel) * 1e-3);
-	auto y = ins.render(samples(hold + 2.5));
+	auto y = ins.render(samples(seconds));
 	Stereo out = from_channels(y);
 	damp(out, hold, 0.08);
 	scale(out, 0.9);
 	return out;
 }
 
-std::vector<Mode> guitar_modes(int n, const double* P) {
+Stereo guitar(int n, double vel, double hold, const double* P) {
+	const GuitarBuild b = guitar_build(P);
 	const int s = guitar_string_for(n);
-	const double L = GUITAR_SCALE * std::pow(2.0, -double(std::max(0, n - GUITAR[s].open)) / 12.0);
-	auto a = mode_list(guitar_string(n, s, P[2]), { P[0] * L }, { 0.03 * L }, 0, 8000.0);
-	auto b = mode_list(guitar_top(), { double(s), 0, 0 }, { double(s), 0, 0 }, 1, 8000.0);
-	a.insert(a.end(), b.begin(), b.end());
-	return a;
+	return guitar_play(n, s, guitar_tension(n, s, b), b, P, vel, hold, hold + 2.5);
 }
 
 // ======================================================================================================
 // Marimba: rosewood bars whose length and arch depth were found by root searches over a finite-element
 // Timoshenko beam (generate_tables.cpp) so that f1 is the note and f2 = 4 f1. Hung on cords at the
 // fundamental's nodes (2 kN/m springs), struck by a mallet; the end of the bar is heard.
+// Construction: the wood and the bar width. A Timoshenko bar keeps its frequencies when every length
+// is multiplied by lambda and sqrt(E / rho) by lambda too, so a bar of another wood is the rosewood bar
+// scaled by lambda = sqrt((E / rho) / (E / rho)_rosewood): same pitch, same 4 : 1 overtone. The width
+// does not change the bending frequencies at all; it changes the bar's mass.
 // ======================================================================================================
+struct Wood { double E, G, density; };
+const Wood MARIMBA_WOOD[2] = { { 2.0e10, 1.5e9, 1050.0 },        // Honduras rosewood
+                               { 1.17e10, 0.8775e9, 745.0 } };   // African padauk (same E / G)
+
 const tables::MarimbaBar& marimba_bar(int n) {
 	for (int k = 0; k < tables::marimba_count; ++k) if (tables::marimba[k].note == n) return tables::marimba[k];
 	throw std::invalid_argument("marimba: note out of range");
 }
 
-std::map<int, ModalModel>& marimba_cache() { static std::map<int, ModalModel> c; return c; }
+double marimba_lambda(int wood) {
+	const Wood& w = MARIMBA_WOOD[wood], &r = MARIMBA_WOOD[0];
+	return std::sqrt((w.E / w.density) / (r.E / r.density));
+}
 
-ModalModel marimba_model(int n, double eta) {
-	auto& cache = marimba_cache();
-	auto it = cache.find(n);
+ModalModel marimba_model(int n, double eta, int wood, double width) {
+	static std::map<std::tuple<int, int, long>, ModalModel> cache;
+	const auto key = std::make_tuple(n, wood, std::lround(width * 1e4));
+	auto it = cache.find(key);
 	if (it == cache.end()) {
 		const auto& b = marimba_bar(n);
+		const Wood& wd = MARIMBA_WOOD[wood];
+		const double lam = marimba_lambda(wood);
 		fem::Beam beam;
-		beam.length = b.length; beam.E = 2.0e10; beam.G = 1.5e9; beam.density = 1050.0;
-		const double L = b.length, d = b.depth, w = b.width, t = b.thickness;
+		beam.length = b.length * lam; beam.E = wd.E; beam.G = wd.G; beam.density = wd.density;
+		const double L = beam.length, d = b.depth * lam, w = b.width * lam * width, t = b.thickness * lam;
 		beam.section = [=](double x) {
 			const double u = (x - 0.5 * L) / (0.25 * L);
 			return fem::Section::rectangle(w, std::abs(u) < 1.0 ? t - d * (1.0 - u * u) : t);
 		};
 		const double node = 0.224 * L;
 		beam.supports = { { { node, 0, 0 }, 2000.0 }, { { L - node, 0, 0 }, 2000.0 } };
-		it = cache.emplace(n, fem::modal_model(beam, 2 * PI * 12000.0, 0.0)).first;
+		if (cache.size() > 200) cache.clear();
+		it = cache.emplace(key, fem::modal_model(beam, 2 * PI * 12000.0, 0.0)).first;
 	}
 	ModalModel m = it->second;
 	m.set_loss_factor(eta);
@@ -286,9 +400,10 @@ ModalModel marimba_model(int n, double eta) {
 
 Stereo marimba(int n, double vel, double, const double* P) {
 	const double hard = P[0], where = P[1], eta = P[2];
-	const double L = marimba_bar(n).length;
+	const int wood = int(std::lround(P[3]));
+	const double L = marimba_bar(n).length * marimba_lambda(wood);
 	Instrument ins(RATE);
-	const auto p = ins.add_part(marimba_model(n, eta));
+	const auto p = ins.add_part(marimba_model(n, eta, wood, P[4]));
 	ins.add<Mallet>(ins.at(p, { where * L }), 0.0, 0.004 + 0.03 * vel, lerp(2.5e-3, 0.35e-3, hard));
 	ins.add_pickup(ins.at(p, { 0.02 * L }), Measure::Velocity);
 	auto y = ins.render(samples(n < 60 ? 2.5 : 1.8));  // struck: the key's hold time does not matter
@@ -299,44 +414,49 @@ Stereo marimba(int n, double vel, double, const double* P) {
 	return out;
 }
 
-std::vector<Mode> marimba_modes(int n, const double* P) {
-	const double L = marimba_bar(n).length;
-	auto m = mode_list(marimba_model(n, P[2]), { P[1] * L }, { 0.02 * L }, 0, 20000.0);
-	m.erase(std::remove_if(m.begin(), m.end(), [](const Mode& x) { return x.hz < 40.0; }), m.end());  // bouncing on the cords
-	return m;
-}
-
 // ======================================================================================================
 // Glockenspiel: steel bars 32 x 8 mm, free-free (exact Timoshenko modes), length found per note by a
-// root search; struck near the middle with a hard mallet.
+// root search; struck near the middle with a hard mallet. Construction: the metal and the bar's
+// cross-section; the length search retunes every bar.
 // ======================================================================================================
-bars::Bar glock_bar(double L) {
-	const double b = 0.032, h = 0.008;
-	return bars::Bar::isotropic(L, b * h, b * h * h * h / 12.0, 2.0e11, 0.3, 7850.0, 5.0 / 6.0);
+struct Metal { double E, nu, density; };
+const Metal GLOCK_METAL[3] = { { 2.0e11, 0.30, 7850.0 },    // steel
+                               { 6.9e10, 0.33, 2700.0 },    // aluminium
+                               { 1.0e11, 0.34, 8500.0 } };  // brass
+
+struct GlockBuild {
+	int metal = 0;
+	double thickness = 0.008, width = 0.032;
+	bool operator<(const GlockBuild& o) const { return std::tie(metal, thickness, width) < std::tie(o.metal, o.thickness, o.width); }
+};
+GlockBuild glock_build(const double* P) { return { int(std::lround(P[3])), P[4] * 1e-3, P[5] * 1e-3 }; }
+
+bars::Bar glock_bar(double L, const GlockBuild& g) {
+	const Metal& m = GLOCK_METAL[g.metal];
+	const double b = g.width, h = g.thickness;
+	return bars::Bar::isotropic(L, b * h, b * h * h * h / 12.0, m.E, m.nu, m.density, 5.0 / 6.0);
 }
 
-double glock_length(int n) {
-	static std::map<int, double> cache;
-	auto it = cache.find(n);
+double glock_length(int n, const GlockBuild& g) {
+	static std::map<std::pair<int, GlockBuild>, double> cache;
+	const auto key = std::make_pair(n, g);
+	auto it = cache.find(key);
 	if (it != cache.end()) return it->second;
 	const double f = note_hz(n);
-	const double L = brent([f](double L) {
-		bars::BarModes m(glock_bar(L), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 2 * PI * 4.0 * f);
+	const double L = brent([f, &g](double L) {
+		bars::BarModes m(glock_bar(L, g), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 2 * PI * 4.0 * f);
 		return (m.count() ? m.omega(0) / (2 * PI) : 1e6) - f;
-	}, 0.02, 0.4, 1e-10, std::size_t(200));
-	cache[n] = L;
+	}, 0.015, 0.6, 1e-10, std::size_t(200));
+	cache[key] = L;
 	return L;
-}
-
-ModalModel glock_model(int n, double eta) {
-	return bars::modal_model(glock_bar(glock_length(n)), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 2 * PI * 20000.0, eta);
 }
 
 Stereo glockenspiel(int n, double vel, double, const double* P) {
 	const double hard = P[0], where = P[1], eta = P[2];
-	const double L = glock_length(n);
+	const GlockBuild g = glock_build(P);
+	const double L = glock_length(n, g);
 	Instrument ins(RATE);
-	const auto p = ins.add_part(glock_model(n, eta));
+	const auto p = ins.add_part(bars::modal_model(glock_bar(L, g), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 2 * PI * 20000.0, eta));
 	ins.add<Mallet>(ins.at(p, { where * L }), 0.0, 0.002 + 0.012 * vel, lerp(0.9e-3, 0.12e-3, hard));
 	ins.add_pickup(ins.at(p, { 0.03 * L }), Measure::Velocity);
 	auto y = ins.render(samples(4.0));
@@ -346,36 +466,78 @@ Stereo glockenspiel(int n, double vel, double, const double* P) {
 	return out;
 }
 
-std::vector<Mode> glock_modes(int n, const double* P) {
-	const double L = glock_length(n);
-	return mode_list(glock_model(n, P[2]), { P[1] * L }, { 0.03 * L }, 0, 20000.0);
-}
-
 // ======================================================================================================
 // Timpani: air-loaded heads (air on both faces, closed kettle of volume 1.2 pi a^3); tension per note
 // solved so the (1,1) mode, the pitch, is the note. 80 cm drum for D2-B2, 64 cm for C3-A3. Heard by
 // two microphones 1.2 m above the head.
+// Construction: drum size, kettle volume and head weight. The standard drums come from tables.cpp; any
+// other drum is designed here the same way (tension root search over the air-loaded modes, then the
+// sound of each mode at the microphones), which takes a few seconds per note the first time.
 // ======================================================================================================
+struct TimpaniDesign { double radius = 0.0, tension = 0.0; std::vector<tables::TimpaniMode> modes; };
+
 const tables::TimpaniNote& timpani_note(int n) {
 	for (int k = 0; k < tables::timpani_count; ++k) if (tables::timpani[k].note == n) return tables::timpani[k];
 	throw std::invalid_argument("timpani: note out of range");
 }
 
+TimpaniDesign timpani_design(int n, double size, double kettle, double head) {
+	const bool standard = std::abs(size - 1.0) < 1e-9 && std::abs(kettle - 1.0) < 1e-9 && std::abs(head - 1.0) < 1e-9;
+	TimpaniDesign d;
+	if (standard) {
+		const auto& tn = timpani_note(n);
+		d.radius = tn.radius;
+		d.tension = tn.tension;
+		d.modes.assign(tables::timpani_modes + tn.first, tables::timpani_modes + tn.first + tn.count);
+		return d;
+	}
+	static std::map<std::tuple<int, long, long, long>, TimpaniDesign> cache;
+	const auto key = std::make_tuple(n, std::lround(size * 1e4), std::lround(kettle * 1e4), std::lround(head * 1e4));
+	if (auto it = cache.find(key); it != cache.end()) return it->second;
+	// as generate_tables.cpp, with the drum scaled
+	const Air air;
+	const double a = (n <= 47 ? 0.40 : 0.32) * size, sigma = 0.262 * head, V = 1.2 * PI * a * a * a * kettle;
+	const double target = 2 * PI * note_hz(n);
+	auto w11 = [&](double T) {
+		const auto ml = membranes::air_loaded_modes(membranes::CircularMembrane(a, T, sigma), air, 1.6 * target, 1e-3, V, 2);
+		for (const auto& md : ml) if (md.m == 1 && md.n == 1) return md.omega;
+		return 1e9;
+	};
+	const double T = brent([&](double t) { return w11(t) - target; }, 100.0, 1e5, 1e-6, std::size_t(200));
+	const auto ml = membranes::air_loaded_modes(membranes::CircularMembrane(a, T, sigma), air, std::min(2 * PI * 1600.0, 14.0 * target), 1e-3, V, 2);
+	d.radius = a;
+	d.tension = T;
+	for (const auto& md : ml) {
+		tables::TimpaniMode t{ int(md.m), md.j, md.omega, md.decay_rate, md.modal_mass, {} };
+		const ModalModel one = membranes::modal_model(std::vector<membranes::AirLoadedMode>{ md }, a);
+		acoustics::BaffledCircle rad(one, a, Point{ 0, 0, 0 }, air);
+		for (int c = 0; c < 2; ++c) {
+			acoustics::Complex p;
+			std::array<acoustics::Complex, 3> g;
+			rad.field(0, md.omega, { c ? 0.4 : -0.4, 0.0, 1.2 }, p, g);
+			t.mic[c][0] = p.real();
+			t.mic[c][1] = p.imag();
+		}
+		d.modes.push_back(t);
+	}
+	if (cache.size() > 60) cache.clear();
+	cache[key] = d;
+	return d;
+}
+
 // The mallet strikes on the x axis and both microphones lie in the plane y = 0, so the sin partner of
 // every mode is neither excited nor heard: only the cos partners are kept (half the work)
-ModalModel timpani_model(int n, double eta) {
-	const auto& tn = timpani_note(n);
+ModalModel timpani_model(const TimpaniDesign& d, double eta) {
 	std::vector<double> w, a, m;
 	std::vector<std::pair<int, double>> shape;
-	for (int k = tn.first; k < tn.first + tn.count; ++k) {
-		const auto& t = tables::timpani_modes[k];
-		// tables used a head loss factor of 1e-3: swap it for eta, keep the radiation damping
+	for (const auto& t : d.modes) {
+		// the designs used a head loss factor of 1e-3: swap it for eta, keep the radiation damping
 		w.push_back(t.omega);
 		a.push_back(t.decay + 0.5 * (eta - 1e-3) * t.omega);
 		m.push_back(t.mass);
 		shape.push_back({ t.m, t.j });
 	}
-	const double R = tn.radius;
+	const double R = d.radius;
 	return ModalModel(w, a, m, [shape, R](std::size_t i, const Point& p) {
 		const double r = std::hypot(p.x, p.y);
 		if (r > R) return 0.0;
@@ -383,68 +545,64 @@ ModalModel timpani_model(int n, double eta) {
 	});
 }
 
-// The head's sound at the two microphones, computed once per mode by generate_tables.cpp (the Rayleigh
-// integral over the head is the slow part).
+// The head's sound at the two microphones, computed once per mode with the design (the Rayleigh
+// integral over the head is the slow part)
 class TimpaniField : public acoustics::Radiator {
 public:
-	explicit TimpaniField(int n) {
-		const auto& tn = timpani_note(n);
-		for (int k = tn.first; k < tn.first + tn.count; ++k) table.push_back(k);
-	}
+	explicit TimpaniField(const TimpaniDesign& d) : design(d) {}
 	void field(std::size_t n, double, const Point& x, acoustics::Complex& p, std::array<acoustics::Complex, 3>& g) const override {
-		const int k = table[n];
-		p = k < 0 ? acoustics::Complex() : acoustics::Complex(tables::timpani_modes[k].mic[x.x < 0 ? 0 : 1][0], tables::timpani_modes[k].mic[x.x < 0 ? 0 : 1][1]);
+		const auto& f = design.modes[n].mic[x.x < 0 ? 0 : 1];
+		p = acoustics::Complex(f[0], f[1]);
 		g = {};
 	}
 	Point reference() const override { return {}; }
-	std::size_t modes() const override { return table.size(); }
+	std::size_t modes() const override { return design.modes.size(); }
 private:
-	std::vector<int> table;
+	TimpaniDesign design;
 };
 
 Stereo timpani(int n, double vel, double, const double* P) {
 	const double hard = P[0], where = P[1], eta = P[2];
-	const auto& tn = timpani_note(n);
-	const ModalModel model = timpani_model(n, eta);
+	const TimpaniDesign d = timpani_design(n, P[3], P[4], P[5]);
 	Instrument ins(RATE);
-	const auto p = ins.add_part(model);
-	ins.set_radiator(p, std::make_shared<TimpaniField>(n));
+	const auto p = ins.add_part(timpani_model(d, eta));
+	ins.set_radiator(p, std::make_shared<TimpaniField>(d));
 	for (int c = 0; c < 2; ++c) {
 		acoustics::Microphone mic;
 		mic.position = { c ? 0.4 : -0.4, 0.0, 1.2 };
 		mic.self_noise_dba = -60.0;
 		ins.add_microphone(mic, std::size_t(c));
 	}
-	ins.add<Mallet>(ins.at(p, { where * tn.radius, 0.0, 0.0 }), 0.0, 0.03 + 0.25 * vel * vel, lerp(6e-3, 1.4e-3, hard));
+	ins.add<Mallet>(ins.at(p, { where * d.radius, 0.0, 0.0 }), 0.0, 0.03 + 0.25 * vel * vel, lerp(6e-3, 1.4e-3, hard));
 	auto y = ins.render(samples(4.0));
 	Stereo out = from_channels(y);
 	scale(out, 0.6);
 	return out;
 }
 
-std::vector<Mode> timpani_modes(int n, const double* P) {
-	const auto& tn = timpani_note(n);
-	return mode_list(timpani_model(n, P[2]), { P[1] * tn.radius, 0.0, 0.0 }, { 0.3 * tn.radius, 0.2 * tn.radius, 0.0 }, 0, 20000.0);
-}
-
 // ======================================================================================================
 // Clarinet: a cylindrical bore (7.5 mm radius) whose length is solved per note, a single reed, and a
 // microphone 1 m from the open end. The player's breath rises in 25 ms and falls in 30 ms.
+// Construction: the bore radius and the reed's strength (the pressure that closes it). Both move the
+// played pitch, so the bore length is re-solved and recalibrated by playing, as for the standard build.
 // ======================================================================================================
+struct Clarinet { double radius = 0.0075, closing = 6000.0; };
+Clarinet clarinet_build(const double* P) { return { P[3] * 1e-3, 6000.0 * P[4] }; }
+
 // Bore length whose first impedance peak is at frequency f
-double bore_length(double f) {
+double bore_length(double f, double radius) {
 	const double target = 2 * PI * f;
-	return brent([target](double L) {
-		const auto m = pipes::input_modal_model(pipes::Pipe(L, 0.0075), 1.5 * target + 2 * PI * 400.0);
+	return brent([target, radius](double L) {
+		const auto m = pipes::input_modal_model(pipes::Pipe(L, radius), 1.5 * target + 2 * PI * 400.0);
 		return (m.count() ? m.omega(0) : 1e9) - target;
 	}, 0.03, 1.5, 1e-9, std::size_t(200));
 }
 
-std::vector<float> clarinet_play(double length, int n, double vel, double hold, const double* P, bool mic_only);
+std::vector<float> clarinet_play(double length, const Clarinet& c, double vel, double hold, const double* P, bool mic_only);
 
 // Frequency actually played: zero crossings of the mouthpiece pressure between 0.2 and 0.5 s
-double played_frequency(double length, int n, const double* P) {
-	const auto y = clarinet_play(length, n, 0.8, 0.6, P, false);
+double played_frequency(double length, const Clarinet& c, const double* P) {
+	const auto y = clarinet_play(length, c, 0.8, 0.6, P, false);
 	const std::size_t a = samples(0.2), b = samples(0.5);
 	double mean = 0.0;
 	for (std::size_t k = a; k < b; ++k) mean += y[k] / double(b - a);
@@ -460,17 +618,17 @@ double played_frequency(double length, int n, const double* P) {
 }
 
 // The reed plays a little above the bore's resonance (more for low notes and strong breath). Like a
-// player, the instrument is tuned: two secant steps on the bore length, per note and reed setting.
-double clarinet_length(int n, const double* P) {
-	static std::map<std::tuple<int, long, long>, double> cache;
-	const auto key = std::make_tuple(n, std::lround(P[0] * 100), std::lround(P[1] * 20));
+// player, the instrument is tuned: two secant steps on the bore length, per note, reed and bore.
+double clarinet_length(int n, const Clarinet& c, const double* P) {
+	static std::map<std::tuple<int, long, long, long, long>, double> cache;
+	const auto key = std::make_tuple(n, std::lround(P[0] * 100), std::lround(P[1] * 20), std::lround(c.radius * 1e6), std::lround(c.closing));
 	auto it = cache.find(key);
 	if (it != cache.end()) return it->second;
 	const double f = note_hz(n);
-	double L0 = bore_length(f), f0 = played_frequency(L0, n, P);
+	double L0 = bore_length(f, c.radius), f0 = played_frequency(L0, c, P);
 	double L = L0;
 	if (f0 > 0.0) {
-		double L1 = L0 * f0 / f, f1 = played_frequency(L1, n, P);
+		double L1 = L0 * f0 / f, f1 = played_frequency(L1, c, P);
 		L = L1;
 		if (f1 > 0.0 && std::abs(f1 - f0) > 1e-9) L = L1 + (f - f1) * (L1 - L0) / (f1 - f0);
 	}
@@ -478,12 +636,11 @@ double clarinet_length(int n, const double* P) {
 	return L;
 }
 
-std::vector<float> clarinet_play(double length, int n, double vel, double hold, const double* P, bool mic) {
-	(void)n;
+std::vector<float> clarinet_play(double length, const Clarinet& c, double vel, double hold, const double* P, bool mic) {
 	const double zeta = P[0], breath = P[1], blend = P[2];
-	const pipes::Pipe bore(length, 0.0075);
+	const pipes::Pipe bore(length, c.radius);
 	const ModalModel model = pipes::input_modal_model(bore, 2 * PI * 7000.0);
-	const double PM = 6000.0, Z0 = bore.characteristic_impedance();
+	const double PM = c.closing, Z0 = bore.characteristic_impedance();
 	const double A = zeta / (Z0 * std::sqrt(2.0 / (1.2 * PM)));
 	const double r = Z0 / (zeta * std::abs(bore.input_impedance(model.omega(0))));
 	const double x = brent([r](double x) { return (3.0 * x - 1.0) / (2.0 * std::sqrt(x)) - r; }, 0.3, 1.0, 1e-12, std::size_t(100));
@@ -515,22 +672,20 @@ std::vector<float> clarinet_play(double length, int n, double vel, double hold, 
 }
 
 Stereo clarinet(int n, double vel, double hold, const double* P) {
-	const auto mono = clarinet_play(clarinet_length(n, P), n, vel, hold, P, true);
+	const Clarinet c = clarinet_build(P);
+	const auto mono = clarinet_play(clarinet_length(n, c, P), c, vel, hold, P, true);
 	Stereo out;
 	pan(mono, n, 0.3, out);
 	scale(out, 8.0);
 	return out;
 }
 
-std::vector<Mode> clarinet_modes(int n, const double* P) {
-	const ModalModel m = pipes::input_modal_model(pipes::Pipe(clarinet_length(n, P), 0.0075), 2 * PI * 7000.0);
-	return mode_list(m, {}, {}, 0, 7000.0);
-}
-
 // ======================================================================================================
 // Violin: four strings (G3 D4 A4 E5, 328 mm), fingered, bowed (friction curve with stick and slip).
 // The string pushes on the bridge; a body made of resonances read from published bridge mobilities
 // (B1-, B1+ "signature" modes near 470/540 Hz, the bridge hill near 2.5 kHz) turns that force into sound.
+// Construction: string tension and length (the string's mass is chosen for the pitch, as a string maker
+// does) and the body's size, which moves every body resonance by 1 / size (a viola is about 1.15).
 // ======================================================================================================
 struct ViolinStringSpec { int open; double tension, radius; };
 const ViolinStringSpec VIOLIN[4] = { { 55, 44.0, 0.40e-3 }, { 62, 41.0, 0.35e-3 }, { 69, 55.0, 0.30e-3 }, { 76, 77.0, 0.13e-3 } };
@@ -542,22 +697,22 @@ int violin_string_for(int n) {
 	return 0;
 }
 
-ModalModel violin_string(int n, int s, double& L, double& T, double& Z0) {
+ModalModel violin_string(int n, int s, double tension, double length, double& L, double& T, double& Z0) {
 	const auto& v = VIOLIN[s];
-	L = VIOLIN_L * std::pow(2.0, -double(std::max(0, n - v.open)) / 12.0);
-	T = v.tension;
-	const double mu = T / std::pow(2.0 * VIOLIN_L * note_hz(v.open), 2.0);
+	L = length * std::pow(2.0, -double(std::max(0, n - v.open)) / 12.0);
+	T = v.tension * tension;
+	const double mu = T / std::pow(2.0 * length * note_hz(v.open), 2.0);
 	Z0 = std::sqrt(T * mu);
 	const strings::String str(L, mu, T, v.radius, { 2e11, 4e7 });
 	return strings::modal_model(str, Air(), 2 * PI * 12000.0);
 }
 
-ModalModel violin_body() {
+ModalModel violin_body(double size) {
 	struct R { double hz, Q, mass; };
 	const R res[] = { { 275, 12, 0.40 }, { 405, 20, 0.25 }, { 470, 25, 0.06 }, { 540, 25, 0.08 }, { 700, 18, 0.15 },
 	                  { 980, 15, 0.12 }, { 1300, 12, 0.10 }, { 1700, 10, 0.10 }, { 2500, 3, 0.012 }, { 3300, 4, 0.03 }, { 4500, 5, 0.06 } };
 	std::vector<double> w, a, m;
-	for (const auto& r : res) { w.push_back(2 * PI * r.hz); a.push_back(PI * r.hz / r.Q); m.push_back(r.mass); }
+	for (const auto& r : res) { w.push_back(2 * PI * r.hz / size); a.push_back(PI * r.hz / size / r.Q); m.push_back(r.mass * size * size); }
 	return ModalModel(w, a, m, [](std::size_t, const Point&) { return 1.0; });
 }
 
@@ -565,16 +720,16 @@ Stereo violin(int n, double vel, double hold, const double* P) {
 	const double beta = P[0], pressure = P[1], blend = P[2];
 	const int s = violin_string_for(n);
 	double L, T, Z0;
-	const ModalModel model = violin_string(n, s, L, T, Z0);
+	const ModalModel model = violin_string(n, s, P[3], P[4], L, T, Z0);
 	Instrument ins(RATE);
 	const auto p = ins.add_part(model);
 	auto& bow = ins.add<Bow>(ins.at(p, { beta * L }), 0.0, 0.0, 0.8, 0.3, 0.1, 0.0, hold + 0.05);
 	const double dx = 0.002;
 	ins.add_pickup(ins.at(p, { dx }), Measure::Displacement, T / dx);  // force on the bridge [N]
-	ModalBank body(violin_body(), 1.0 / RATE);
+	ModalBank body(violin_body(P[5]), 1.0 / RATE);
 	const std::size_t bp = body.add_point({});
 	const double v = 0.10 + 0.25 * vel;
-	const double Z0A = VIOLIN[2].tension / (2.0 * VIOLIN_L * 440.0);  // sqrt(T mu) of the open A string
+	const double Z0A = VIOLIN[2].tension / (2.0 * VIOLIN_L * 440.0);  // sqrt(T mu) of the standard open A string
 	const double N = 0.08 * (v / 0.15) * std::pow(0.1 / beta, 1.5) * (Z0 / Z0A) * pressure;
 	const double length = hold + 1.2;
 	std::vector<float> mono(samples(length));
@@ -600,51 +755,55 @@ Stereo violin(int n, double vel, double hold, const double* P) {
 	return out;
 }
 
-std::vector<Mode> violin_modes(int n, const double* P) {
-	const int s = violin_string_for(n);
-	double L, T, Z0;
-	const ModalModel str = violin_string(n, s, L, T, Z0);  // sets L first
-	auto a = mode_list(str, { P[0] * L }, { 0.002 }, 0, 12000.0);
-	auto b = mode_list(violin_body(), {}, {}, 1, 12000.0);
-	a.insert(a.end(), b.begin(), b.end());
-	return a;
-}
-
 using RenderFn = Stereo (*)(int, double, double, const double*);
-using ModesFn = std::vector<Mode> (*)(int, const double*);
-struct Entry { InstrumentInfo info; RenderFn render; ModesFn modes; };
+struct Entry { InstrumentInfo info; RenderFn render; };
 
 const std::vector<Entry>& entries() {
+	// playing controls first (indices 0-2, as saved songs expect), then construction
 	static const std::vector<Entry> e = {
 		{ { "piano", "Grand Piano", "Keys", 33, 96, false, 0.6,
-		    { { "Hammer hardness", "x", 0.3, 3.0, 1.0 }, { "Strike point", "of length", 0.06, 0.2, 0.125 }, { "Unison detune", "cents", 0.0, 3.0, 0.6 } },
+		    { { "Hammer hardness", "x", 0.3, 3.0, 1.0 }, { "Strike point", "of length", 0.06, 0.2, 0.125 }, { "Unison detune", "cents", 0.0, 3.0, 0.6 },
+		      { "String length", "x", 0.6, 1.4, 1.0, true }, { "String tension", "x", 0.75, 1.3, 1.0, true },
+		      { "Strings per note", "", 0, 2, 2, true, "1|2|3 (2 in the bass)" }, { "Hammer weight", "x", 0.6, 1.6, 1.0, true } },
 		    "Stiff steel strings (wound in the bass), three per note above A#2, tuned by tension and length scaling from Chaigne & Askenfelt's C4; "
 		    "felt hammers with their nonlinear force law; the bridge force is the output. Inharmonicity, hammer brightness with velocity and unison "
-		    "beating come from the physics." }, piano, piano_modes },
+		    "beating come from the physics. Shorter strings (an upright, 0.7x) are more inharmonic; the wire's weight is re-chosen so every note "
+		    "stays at pitch." }, piano },
 		{ { "guitar", "Classical Guitar", "Strings", 40, 83, false, 2.5,
-		    { { "Pluck point", "of length", 0.05, 0.3, 0.15 }, { "String direct", "mix", 0.0, 1.0, 0.35 }, { "String damping", "x", 0.5, 2.5, 1.0 } },
-		    "Nylon strings on a 650 mm scale, each joined at the saddle to a braced spruce top computed by finite elements (clamped edge, sound hole, "
-		    "fan bracing). Two microphones 0.5 m away hear the top's 86 modes; the string's own motion can be mixed in." }, guitar, guitar_modes },
+		    { { "Pluck point", "of length", 0.05, 0.3, 0.15 }, { "String direct", "mix", 0.0, 1.0, 0.35 }, { "String damping", "x", 0.5, 2.5, 1.0 },
+		      { "String tension", "x", 0.8, 1.25, 1.0, true }, { "Scale length", "m", 0.6, 0.68, 0.65, true },
+		      { "Top wood", "", 0, 1, 0, true, "Spruce|Cedar" }, { "Top thickness", "x", 0.8, 1.25, 1.0, true } },
+		    "Nylon strings, each joined at the saddle to a braced top computed by finite elements (clamped edge, sound hole, fan bracing). Two "
+		    "microphones 0.5 m away hear the top's 86 modes; the string's own motion can be mixed in. Every note's tension is solved against the "
+		    "top's pull, so a thinner or cedar top (lower modes, more give) stays in tune." }, guitar },
 		{ { "marimba", "Marimba", "Mallets", 45, 96, false, 2.5,
-		    { { "Mallet hardness", "", 0.0, 1.0, 0.45 }, { "Strike point", "of length", 0.2, 0.5, 0.38 }, { "Wood loss", "eta", 0.003, 0.02, 0.008 } },
-		    "Rosewood bars with a parabolic undercut; every bar's length and arch depth were solved with a finite-element Timoshenko beam so the first "
-		    "overtone is exactly two octaves up (the top four bars cannot reach it and keep the deepest arch). Hung on cords at the nodes." }, marimba, marimba_modes },
+		    { { "Mallet hardness", "", 0.0, 1.0, 0.45 }, { "Strike point", "of length", 0.2, 0.5, 0.38 }, { "Wood loss", "eta", 0.003, 0.02, 0.008 },
+		      { "Bar wood", "", 0, 1, 0, true, "Rosewood|Padauk" }, { "Bar width", "x", 0.75, 1.3, 1.0, true } },
+		    "Bars with a parabolic undercut; every bar's length and arch depth were solved with a finite-element Timoshenko beam so the first "
+		    "overtone is exactly two octaves up (the top four bars cannot reach it and keep the deepest arch). Hung on cords at the nodes. Padauk "
+		    "bars are the rosewood bars scaled to padauk's lower stiffness-to-weight: same pitch and overtone, about 9% smaller." }, marimba },
 		{ { "glock", "Glockenspiel", "Mallets", 79, 108, false, 4.0,
-		    { { "Mallet hardness", "", 0.0, 1.0, 0.7 }, { "Strike point", "of length", 0.3, 0.5, 0.45 }, { "Steel loss", "eta", 5e-5, 1e-3, 2e-4 } },
-		    "Steel bars 32 x 8 mm, free at both ends; exact Timoshenko modes, length solved per note. Overtones at about 2.7x and 5.2x: the bright, "
-		    "bell-like inharmonic spectrum of the real instrument." }, glockenspiel, glock_modes },
+		    { { "Mallet hardness", "", 0.0, 1.0, 0.7 }, { "Strike point", "of length", 0.3, 0.5, 0.45 }, { "Bar loss", "eta", 5e-5, 1e-3, 2e-4 },
+		      { "Bar metal", "", 0, 2, 0, true, "Steel|Aluminium|Brass" }, { "Bar thickness", "mm", 5.0, 10.0, 8.0, true }, { "Bar width", "mm", 24.0, 40.0, 32.0, true } },
+		    "Metal bars free at both ends; exact Timoshenko modes, length solved per note for any metal and cross-section. Overtones at about 2.7x and "
+		    "5.2x: the bright, bell-like inharmonic spectrum of the real instrument." }, glockenspiel },
 		{ { "timpani", "Timpani", "Drums", 38, 57, false, 4.0,
-		    { { "Mallet hardness", "", 0.0, 1.0, 0.4 }, { "Strike radius", "of radius", 0.5, 0.92, 0.75 }, { "Head loss", "eta", 2e-4, 4e-3, 1e-3 } },
+		    { { "Mallet hardness", "", 0.0, 1.0, 0.4 }, { "Strike radius", "of radius", 0.5, 0.92, 0.75 }, { "Head loss", "eta", 2e-4, 4e-3, 1e-3 },
+		      { "Drum size", "x", 0.85, 1.15, 1.0, true }, { "Kettle volume", "x", 0.6, 1.6, 1.0, true }, { "Head weight", "x", 0.7, 1.5, 1.0, true } },
 		    "Mylar heads loaded by the air on both faces and by the kettle's air spring; tension solved so the (1,1) mode is the note. Air loading pulls "
-		    "the overtones toward 1 : 1.5 : 2 : 2.5, which gives the drum its pitch. Two overhead microphones." }, timpani, timpani_modes },
+		    "the overtones toward 1 : 1.5 : 2 : 2.5, which gives the drum its pitch. Two overhead microphones. A changed drum is designed in your "
+		    "browser: a few seconds per note the first time." }, timpani },
 		{ { "clarinet", "Clarinet", "Winds", 50, 84, true, 0.35,
-		    { { "Reed opening", "zeta", 0.25, 0.5, 0.35 }, { "Breath", "x", 0.2, 1.6, 1.0 }, { "Mouthpiece mix", "", 0.0, 1.0, 0.2 } },
-		    "A single reed (quasi-static valve) on a cylindrical bore whose length is solved per note; the impedance peaks of the bore are its modes. "
-		    "Odd harmonics dominate inside; the open end radiates to a microphone 1 m away. Sounds only above the blowing threshold." }, clarinet, clarinet_modes },
+		    { { "Reed opening", "zeta", 0.25, 0.5, 0.35 }, { "Breath", "x", 0.2, 1.6, 1.0 }, { "Mouthpiece mix", "", 0.0, 1.0, 0.2 },
+		      { "Bore radius", "mm", 6.5, 8.5, 7.5, true }, { "Reed strength", "x", 0.7, 1.4, 1.0, true } },
+		    "A single reed (quasi-static valve) on a cylindrical bore whose length is solved per note, then corrected by playing it; the impedance "
+		    "peaks of the bore are its modes. Odd harmonics dominate inside; the open end radiates to a microphone 1 m away. Sounds only above the "
+		    "blowing threshold; a stronger reed needs more breath." }, clarinet },
 		{ { "violin", "Violin", "Strings", 55, 93, true, 1.2,
-		    { { "Bow position", "of length", 0.05, 0.2, 0.1 }, { "Bow force", "x", 0.4, 2.0, 1.0 }, { "Body", "mix", 0.0, 1.0, 0.8 } },
+		    { { "Bow position", "of length", 0.05, 0.2, 0.1 }, { "Bow force", "x", 0.4, 2.0, 1.0 }, { "Body", "mix", 0.0, 1.0, 0.8 },
+		      { "String tension", "x", 0.8, 1.2, 1.0, true }, { "String length", "m", 0.31, 0.36, 0.328, true }, { "Body size", "x", 0.85, 1.25, 1.0, true } },
 		    "Four strings, fingered, driven by a bow with stick-slip friction (Helmholtz motion); the force on the bridge drives a body built from the "
-		    "resonances of published bridge mobility measurements, heard as radiated sound." }, violin, violin_modes },
+		    "resonances of published bridge mobility measurements, heard as radiated sound. A larger body moves every resonance down." }, violin },
 	};
 	return e;
 }
@@ -679,7 +838,9 @@ std::string catalogue_json() {
 		for (std::size_t k = 0; k < i.params.size(); ++k) {
 			const auto& p = i.params[k];
 			o << (k ? "," : "") << "{\"name\":\"" << escape(p.name) << "\",\"unit\":\"" << escape(p.unit) << "\",\"lo\":" << p.lo << ",\"hi\":" << p.hi
-			  << ",\"def\":" << p.def << "}";
+			  << ",\"def\":" << p.def << ",\"build\":" << (p.build ? "true" : "false");
+			if (p.choices) o << ",\"choices\":\"" << escape(p.choices) << "\"";
+			o << "}";
 		}
 		o << "]}";
 	}
@@ -699,7 +860,7 @@ const Radiation& radiation(int instrument) {
 		              "Soundboard under an open lid (a 45 cm board, tilted 15 degrees up toward the open side): close to omni in the bass, a broad forward lobe above about 400 Hz." });
 		v.push_back({ piston(0.17, {}, 3.0).normalized(), 0.0, "The top plate (a 17 cm board facing forward): omni in the bass, a broad forward lobe above about 1 kHz." });
 		v.push_back({ dipole().normalized(), 0.0, "Bare bars vibrating up and down: a dipole, loud above and below, silent edge-on (no resonator tubes are modelled)." });
-		v.push_back({ dipole().normalized(), 0.0, "Bare steel bars: a dipole, loud above and below, silent edge-on." });
+		v.push_back({ dipole().normalized(), 0.0, "Bare metal bars: a dipole, loud above and below, silent edge-on." });
 		v.push_back({ piston(0.36).normalized(), 90 * deg, "The head faces the ceiling (a 36 cm disc): the higher the partial, the more it goes up rather than sideways." });
 		v.push_back({ piston(0.0075).normalized(), -40 * deg, "The open end of the bore (7.5 mm radius) points down and forward: nearly omni at every pitch, as this bore has no bell." });
 		v.push_back({ piston(0.09, {}, 3.0).normalized(), 50 * deg, "The top plate faces up and forward under the chin (a 9 cm board): omni low down, upward and forward above about 2 kHz." });
@@ -713,17 +874,12 @@ Stereo render(int instrument, int note, double velocity, double hold, const doub
 	note = std::clamp(note, e.info.lowest, e.info.highest);
 	double p[MAX_PARAMS];
 	for (std::size_t k = 0; k < MAX_PARAMS; ++k)
-		p[k] = k < e.info.params.size() ? std::clamp(params ? params[k] : e.info.params[k].def, e.info.params[k].lo, e.info.params[k].hi) : 0.0;
+		if (k < e.info.params.size()) {
+			const Param& q = e.info.params[k];
+			p[k] = std::clamp(params ? params[k] : q.def, q.lo, q.hi);
+			if (q.choices) p[k] = std::round(p[k]);
+		} else p[k] = 0.0;
 	return e.render(note, clamp01(velocity), std::max(hold, 0.02), p);
-}
-
-std::vector<Mode> modes(int instrument, int note, const double* params) {
-	const auto& e = entries().at(std::size_t(instrument));
-	note = std::clamp(note, e.info.lowest, e.info.highest);
-	double p[MAX_PARAMS];
-	for (std::size_t k = 0; k < MAX_PARAMS; ++k)
-		p[k] = k < e.info.params.size() ? std::clamp(params ? params[k] : e.info.params[k].def, e.info.params[k].lo, e.info.params[k].hi) : 0.0;
-	return e.modes(note, p);
 }
 
 } // namespace daw

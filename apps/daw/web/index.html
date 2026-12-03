@@ -33,7 +33,7 @@
 
   <!-- Left: media browser -->
   <aside id="browser" class="panel">
-    <div class="pane-title">Instruments</div>
+    <div class="pane-title">Instruments <span class="pane-hint">drag onto the stage</span></div>
     <div id="inst-list"></div>
     <div class="pane-title">Inspector</div>
     <div id="inspector"></div>
@@ -46,7 +46,7 @@
         <button class="segb on" id="view-stage-btn" data-main="stage">Stage</button>
         <button class="segb" id="view-arrange-btn" data-main="arrange">Arrange</button>
       </div>
-      <button class="sbtn" id="btn-add-track" title="Add a track for the selected instrument">+ Track</button>
+      <button class="sbtn" id="btn-add-track" title="Add a track for the instrument selected in the list on the left">+ Track</button>
       <button class="sbtn" id="btn-add-clip" title="New empty 4-bar clip on the selected track at the playhead">+ Clip</button>
       <button class="sbtn" id="btn-dup-clip" title="Duplicate the selected clip after itself (Ctrl+D)">Duplicate</button>
       <button class="sbtn" id="btn-del-clip" title="Delete the selected clip (Delete)">Delete</button>
@@ -94,10 +94,7 @@
       <div class="view" id="view-device"></div>
       <div class="view" id="view-mixer"><div id="mixer"></div></div>
       <div class="view" id="view-analyzer">
-        <div class="an-grid">
-          <figure class="an-box"><figcaption>Master spectrum <span id="an-peak"></span></figcaption><canvas id="spectrum"></canvas></figure>
-          <figure class="an-box"><figcaption>Modes of <span id="modal-title">the last note played</span></figcaption><canvas id="modal"></canvas><div class="an-legend"><i class="lg a"></i>vibrating element <i class="lg b"></i>body or resonator · height = level, colour = ring time (short <i class="lg grad"></i> long)</div></figure>
-        </div>
+        <figure class="an-box"><figcaption>Master spectrum <span id="an-peak"></span></figcaption><canvas id="spectrum"></canvas></figure>
       </div>
     </div>
   </section>

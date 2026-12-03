@@ -1,15 +1,17 @@
-# audPhys Studio (Step 8: example instruments)
+# audPhys Studio (example application)
 
 A small DAW whose instruments are physical models built with audPhysLib. The library is compiled to
 WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
 
 ```
 engine/instruments.hpp/.cpp   the seven instrument designs (application code: which parts, how joined,
-                              how played, how heard), render() and modes()
+                              how played, how heard), their playing and construction controls, render()
 engine/generate_tables.cpp    native design program: marimba bar tuning, timpani tensions and microphone
                               fields, the guitar top's finite-element modes -> tables.cpp
 engine/tables.cpp             its output (generated; rebuild with the command below)
-engine/render_check.cpp       native check: renders low/mid/high notes of each instrument, measures pitch
+engine/render_check.cpp       native check: renders low/mid/high notes of each instrument, measures pitch;
+                              `builds` renders every construction control at its limits, `guitar-frets`
+                              every guitar note
 engine/wasm_api.cpp           the C interface the browser calls
 build_wasm.sh                 builds web/audphys_daw.wasm (clang wasm32 + WASI sysroot)
 web/                          the app: index.html, daw.css, daw.js, engine.worker.js, audphys_daw.wasm
@@ -20,8 +22,35 @@ web/                          the app: index.html, daw.css, daw.js, engine.worke
 The main view is a floor plan: players stand where you drag them, and one stereo microphone (an XY pair of
 cardioids, spaced omnis, or Blumlein figure-of-8s) stands and points where you put it. Clicking a player
 opens its callout: DAW tooling on top (name, mute, solo, volume, level, distance and arrival time at the
-microphone, its clips) and the instrument's own modifications below (its physical parameters). Clicking
-the microphone opens its settings and the room's (size, wall absorption, reverberation time).
+microphone, its clips, which instrument it is) and the instrument's own modifications below. Clicking the
+microphone opens its settings and the room's (size, wall absorption, reverberation time).
+
+## Choosing and changing instruments
+
+The list on the left: click an instrument to select it (the panel below it then offers "+ New track" and
+"Use on" the selected track), double-click to add a track, or drag it onto the stage: onto the floor it
+joins there, onto a player (or a track header in the arrangement) it replaces that player's instrument.
+The instrument menu in a player's callout and in the Instrument tab does the same. A swapped track keeps
+its place, facing, clips and mix; notes outside the new instrument's range move by octaves into it.
+
+## Modifying instruments
+
+Every instrument has two groups of controls. **Playing**: where and how it is struck, plucked, bowed or
+blown. **Construction**: what it is made of and its sizes. A change of construction is retuned, as an
+instrument maker would, so every note still sounds at its pitch:
+
+| Instrument | Construction controls | How it stays in tune |
+|---|---|---|
+| Piano | string length (0.6-1.4x: upright to long grand), string tension, strings per note, hammer weight | wire weight solved per note, stiffness correction iterated to convergence |
+| Guitar | string tension, scale length, top wood (spruce / cedar), top thickness | the top's modes are scaled (f ~ h sqrt(E/rho), mass ~ rho h, compliance ~ 1/(E h^3)); each note's tension is solved against the top's computed pull, then plucked once, measured and corrected |
+| Marimba | bar wood (rosewood / padauk), bar width | a bar of another wood is the rosewood bar scaled by sqrt((E/rho)/(E/rho)_rosewood), which keeps f1 and f2 = 4 f1 exactly; width does not change bending frequencies |
+| Glockenspiel | bar metal (steel / aluminium / brass), thickness, width | root search on length, per note and build |
+| Timpani | drum size, kettle volume, head weight | the drum is designed in the browser: tension root search over the air-loaded modes, then each mode's sound at the microphones (a few seconds per note, the first time) |
+| Clarinet | bore radius, reed strength | bore length solved, then two secant steps on the frequency actually played |
+| Violin | string tension, string length, body size | string mass chosen for the open pitch; body size moves every body resonance by 1/size |
+
+`verification/report_builds.txt` has the check: every control at both ends of its range (and every choice),
+pitch measured at four notes per instrument.
 
 Each track's rendered sound is treated as what its instrument sends out, measured at 1 m. The room carries
 it to each capsule: `room::impulse_response` (direct sound, every wall reflection up to 0.1 s as a mirror
@@ -51,16 +80,18 @@ wall sends its bright sound to the microphone by way of that wall. The floor pla
 | Instrument | Built from | Tuned by |
 |---|---|---|
 | Grand piano, A1-C7 | 2-3 stiff strings per note (wound bass), Chaigne-Askenfelt felt hammers; bridge force | tension and length scaling; flexible frequency set 1/sqrt(1+B) low so the stiff string lands on the note |
-| Classical guitar, E2-B5 | nylon strings, free at the saddle, rigidly joined to a braced spruce top (FEM, 86 modes); two microphones | open strings tuned against the top's pull (by measurement, as a player tunes) |
+| Classical guitar, E2-B5 | nylon strings, free at the saddle, rigidly joined to a braced spruce top (FEM, 86 modes); two microphones | every note's tension solved against the top's computed pull, then corrected by one plucked measurement |
 | Marimba, A2-C7 | rosewood Timoshenko FEM bars with a parabolic undercut, on cords at the nodes | root searches on length and arch depth: f1 = note, f2 = 4 f1 (top four bars cannot reach 4x) |
-| Glockenspiel, G5-C8 | steel bars, exact free-free Timoshenko modes | root search on length |
+| Glockenspiel, G5-C8 | metal bars, exact free-free Timoshenko modes | root search on length |
 | Timpani, D2-A3 | air-loaded heads (both faces) with a kettle air spring; overhead microphones | root search on tension: the (1,1) mode is the note |
 | Clarinet, D3-C6 | quasi-static reed on a cylindrical bore (impedance peaks as modes); microphone at 1 m | bore length per note, then two secant steps on the frequency actually played |
 | Violin, G3-A6 | bowed strings (stick-slip friction) driving a body of measured-mobility resonances | string choice and fingered length |
 
 `render_check` output (pitch found in the rendered sound, per instrument) is in
-`verification/report_step8.txt`: within 0.2 cents for piano, marimba, glockenspiel, timpani and clarinet,
-1.5 cents for violin, and 0 to 4 cents for fretted guitar notes (the top's coupling; open strings exact).
+`verification/report_builds.txt` (the earlier `report_step8.txt` is the Step 8 record): within 0.2 cents
+for piano, marimba, glockenspiel, timpani and clarinet, 1.5 cents for violin, and 0.7 cents for every note
+of the guitar. (Step 8's guitar tuned only the open strings, which left some fretted notes, B2 on the A
+string worst, up to 60 cents sharp; each note is now tuned on its own.)
 
 ## Build
 
@@ -73,5 +104,5 @@ apps/daw/build_wasm.sh                                # needs Ubuntu packages wa
 (cd apps/daw/web && python3 -m http.server)           # then open http://localhost:8000
 ```
 
-In WebAssembly, C++ exceptions stop the call (no unwinding); the worker reloads the module and reports
-the note it could not render.
+In WebAssembly, C++ exceptions stop the call (no unwinding); the worker reloads the module before it takes
+the next message, and reports the note it could not render.

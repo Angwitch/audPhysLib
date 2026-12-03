@@ -90,6 +90,7 @@ drum.add_microphone(mic, 0);
 `apps/daw/` is a small DAW whose seven instruments (piano, classical guitar, marimba, glockenspiel,
 timpani, clarinet, violin) are designed from the library and compiled to WebAssembly: notes are computed
 in the browser. Its stage view places the players and a stereo microphone in a room; each track reaches
-the microphone through the room's computed impulse response. See apps/daw/README.md.
+the microphone through the room's computed impulse response. A track's instrument can be swapped, and each
+instrument rebuilt (materials and sizes) while staying in tune. See apps/daw/README.md.
 
 # 

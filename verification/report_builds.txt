@@ -1,0 +1,83 @@
+# audPhys Studio: instrument construction check
+# daw_render_check (defaults)
+Grand Piano (33-96)
+  note  33    55.00 Hz  found    55.00 Hz (  -0.0 cents)  peak 0.204     13 ms for 1.1 s
+  note  54   185.00 Hz  found   185.00 Hz (  -0.0 cents)  peak 0.110     12 ms for 1.1 s
+  note  75   622.25 Hz  found   622.25 Hz (  -0.0 cents)  peak 0.181      5 ms for 1.1 s
+  note  96  2093.00 Hz  found  2093.00 Hz (  -0.0 cents)  peak 0.149      8 ms for 3.5 s
+Classical Guitar (40-83)
+  note  40    82.41 Hz  found    82.41 Hz (  +0.0 cents)  peak 0.260    214 ms for 3.0 s
+  note  54   185.00 Hz  found   185.00 Hz (  +0.0 cents)  peak 0.374    246 ms for 3.0 s
+  note  68   415.30 Hz  found   415.29 Hz (  -0.0 cents)  peak 0.364    161 ms for 3.0 s
+  note  83   987.77 Hz  found   987.82 Hz (  +0.1 cents)  peak 0.542    157 ms for 3.0 s
+Marimba (45-96)
+  note  45   110.00 Hz  found   110.01 Hz (  +0.1 cents)  peak 0.090     12 ms for 2.5 s
+  note  62   293.66 Hz  found   293.67 Hz (  +0.0 cents)  peak 0.156      6 ms for 1.8 s
+  note  79   783.99 Hz  found   784.00 Hz (  +0.0 cents)  peak 0.254      4 ms for 1.8 s
+  note  96  2093.00 Hz  found  2093.01 Hz (  +0.0 cents)  peak 0.377      3 ms for 1.8 s
+Glockenspiel (79-108)
+  note  79   783.99 Hz  found   783.99 Hz (  +0.0 cents)  peak 0.407      7 ms for 4.0 s
+  note  88  1318.51 Hz  found  1318.51 Hz (  +0.0 cents)  peak 0.548      7 ms for 4.0 s
+  note  98  2349.32 Hz  found  2349.32 Hz (  -0.0 cents)  peak 0.589      7 ms for 4.0 s
+  note 108  4186.01 Hz  found  4186.01 Hz (  -0.0 cents)  peak 0.207      7 ms for 4.0 s
+Timpani (38-57)
+  note  38    73.42 Hz  found    73.41 Hz (  -0.1 cents)  peak 0.215    237 ms for 4.0 s
+  note  44   103.83 Hz  found   103.82 Hz (  -0.0 cents)  peak 0.170    233 ms for 4.0 s
+  note  50   146.83 Hz  found   146.83 Hz (  -0.0 cents)  peak 0.185    161 ms for 4.0 s
+  note  57   220.00 Hz  found   219.98 Hz (  -0.2 cents)  peak 0.184     85 ms for 4.0 s
+Clarinet (50-84)
+  note  50   146.83 Hz  found   146.83 Hz (  +0.0 cents)  peak 0.131    129 ms for 1.9 s
+  note  61   277.18 Hz  found   277.18 Hz (  -0.0 cents)  peak 0.196    153 ms for 1.9 s
+  note  72   523.25 Hz  found   523.25 Hz (  -0.0 cents)  peak 0.220    115 ms for 1.9 s
+  note  84  1046.50 Hz  found  1046.50 Hz (  +0.0 cents)  peak 0.238    114 ms for 1.9 s
+Violin (55-93)
+  note  55   196.00 Hz  found   195.84 Hz (  -1.4 cents)  peak 0.355     55 ms for 2.7 s
+  note  67   392.00 Hz  found   391.97 Hz (  -0.1 cents)  peak 0.399     33 ms for 2.7 s
+  note  80   830.61 Hz  found   830.64 Hz (  +0.1 cents)  peak 0.297     15 ms for 2.7 s
+  note  93  1760.00 Hz  found  1759.17 Hz (  -0.8 cents)  peak 0.403     12 ms for 2.7 s
+
+# daw_render_check guitar-frets (every note of the default guitar, cents)
+40 +0.00  41 +0.03  42 +0.06  43 +0.16  44 +0.06  45 +0.07  46 +0.63  47 -0.04  48 -0.14  49 -0.05  50 +0.00  51 -0.01  52 -0.00  53 +0.00  54 +0.00  55 -0.00  56 +0.02  57 +0.07  58 +0.00  59 +0.13  60 -0.05  61 -0.07  62 -0.00  63 +0.04  64 +0.00  65 -0.45  66 -0.02  67 +0.01  68 -0.04  69 +0.04  70 +0.04  71 -0.03  72 -0.02  73 +0.18  74 -0.05  75 -0.13  76 +0.00  77 +0.03  78 +0.01  79 -0.15  80 +0.01  81 -0.00  82 +0.06  83 +0.10  worst 0.63 cents  
+
+# daw_render_check builds (each construction control at its limits; pitch at four notes)
+Grand Piano       String length        0.6:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Grand Piano       String length        1.4:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Grand Piano       String tension      0.75:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Grand Piano       String tension       1.3:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   +0.0 ct
+Grand Piano       Strings per note       0:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   +0.0 ct
+Grand Piano       Strings per note       1:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Grand Piano       Hammer weight        0.6:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Grand Piano       Hammer weight        1.6:   33   -0.0 ct   54   -0.0 ct   75   -0.0 ct   96   -0.0 ct
+Classical Guitar  String tension       0.8:   40   -0.0 ct   54   +0.0 ct   68   -0.0 ct   83   +0.1 ct
+Classical Guitar  String tension      1.25:   40   +0.0 ct   54   +0.0 ct   68   -0.1 ct   83   +0.1 ct
+Classical Guitar  Scale length         0.6:   40   +0.0 ct   54   +0.0 ct   68   -0.0 ct   83   +0.1 ct
+Classical Guitar  Scale length        0.68:   40   +0.0 ct   54   +0.0 ct   68   -0.0 ct   83   +0.1 ct
+Classical Guitar  Top wood               1:   40   +0.1 ct   54   +0.1 ct   68   -0.0 ct   83   +0.1 ct
+Classical Guitar  Top thickness        0.8:   40   +0.1 ct   54   +0.1 ct   68   -0.1 ct   83   +0.1 ct
+Classical Guitar  Top thickness       1.25:   40   -0.0 ct   54   -0.0 ct   68   +0.2 ct   83   +0.0 ct
+Marimba           Bar wood               1:   45   +0.3 ct   62   +0.1 ct   79   +0.0 ct   96   +0.0 ct
+Marimba           Bar width           0.75:   45   +0.2 ct   62   +0.1 ct   79   +0.0 ct   96   +0.0 ct
+Marimba           Bar width            1.3:   45   +0.1 ct   62   +0.0 ct   79   +0.0 ct   96   -0.0 ct
+Glockenspiel      Bar metal              1:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Glockenspiel      Bar metal              2:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Glockenspiel      Bar thickness          5:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Glockenspiel      Bar thickness         10:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Glockenspiel      Bar width             24:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Glockenspiel      Bar width             40:   79   +0.0 ct   88   +0.0 ct   98   -0.0 ct  108   -0.0 ct
+Timpani           Drum size           0.85:   38   +0.0 ct   44   +0.1 ct   50   -0.0 ct   57   -0.1 ct
+Timpani           Drum size           1.15:   38   +0.2 ct   44   -0.0 ct   50   -0.1 ct   57   -0.4 ct
+Timpani           Kettle volume        0.6:   38   -0.0 ct   44   -0.0 ct   50   -0.0 ct   57   -0.2 ct
+Timpani           Kettle volume        1.6:   38   +0.6 ct   44   -0.0 ct   50   -0.0 ct   57   -0.2 ct
+Timpani           Head weight          0.7:   38   -0.0 ct   44   -0.0 ct   50   -0.0 ct   57   -0.3 ct
+Timpani           Head weight          1.5:   38   -0.1 ct   44   -0.0 ct   50   -0.0 ct   57   -0.1 ct
+Clarinet          Bore radius          6.5:   50   -0.0 ct   61   -0.0 ct   72   +0.0 ct   84   +0.0 ct
+Clarinet          Bore radius          8.5:   50   +0.0 ct   61   -0.0 ct   72   +0.0 ct   84   +0.0 ct
+Clarinet          Reed strength        0.7:   50   +0.0 ct   61   -0.0 ct   72   -0.0 ct   84   +0.0 ct
+Clarinet          Reed strength        1.4:   50   +0.0 ct   61   -0.0 ct   72   -0.0 ct   84   +0.0 ct
+Violin            String tension       0.8:   55   -1.7 ct   67   -0.2 ct   80   +0.1 ct   93   -0.8 ct
+Violin            String tension       1.2:   55   -1.4 ct   67   -0.1 ct   80   +0.0 ct   93   -0.8 ct
+Violin            String length       0.31:   55   -1.3 ct   67   -0.1 ct   80   +0.0 ct   93   -0.8 ct
+Violin            String length       0.36:   55   -1.7 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
+Violin            Body size           0.85:   55   -1.4 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
+Violin            Body size           1.25:   55   -1.3 ct   67   -0.1 ct   80   +0.1 ct   93   -0.8 ct
+worst 1.7 cents

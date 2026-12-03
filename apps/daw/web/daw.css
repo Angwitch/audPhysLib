@@ -183,10 +183,9 @@ button,select,input{font:inherit;color:inherit}
 .kbd .w.down{background:linear-gradient(#d7e6ff,#9fc0f5)}
 .kbd .b.down{background:linear-gradient(#305aa0,#163463)}
 .kbd .w small{position:absolute;bottom:3px;left:0;right:0;text-align:center;font-size:9px;color:#666}
-.side-modal{border-radius:6px;border:1px solid #000;background:var(--well);padding:8px;display:flex;flex-direction:column;min-height:200px}
-.side-modal .about{margin:0 0 10px;font-size:12px;color:#b9bec6}
-.side-modal h4{margin:0 0 6px;font-size:12px;color:var(--ink-dim);font-weight:normal}
-.side-modal canvas{flex:1;width:100%;min-height:160px}
+.side-about{border-radius:6px;border:1px solid #000;background:var(--well);padding:10px 12px;min-height:120px;overflow:auto}
+.side-about h4{margin:0 0 6px;font-size:12px;color:var(--ink-dim);font-weight:normal}
+.side-about .about{margin:0;font-size:12.5px;color:#c4c9d0}
 
 /* mixer */
 #view-mixer{overflow:auto}
@@ -206,11 +205,9 @@ button,select,input{font:inherit;color:inherit}
 
 /* analyzer */
 #view-analyzer{padding:8px}
-.an-grid{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;min-height:0}
 .an-box{margin:0;display:flex;flex-direction:column;border:1px solid #000;border-radius:4px;background:var(--well);padding:6px;min-height:0}
 .an-box figcaption{font-size:12px;color:var(--ink-dim);padding:0 2px 4px}
 .an-box canvas{flex:1;width:100%;min-height:0}
-.an-legend{font-size:11px;color:var(--ink-faint);padding-top:4px}
 .lg{display:inline-block;width:14px;height:8px;margin:0 3px 0 6px;vertical-align:middle;border-radius:1px}
 .lg.a{background:#8ef5a6}.lg.b{background:#ff9f5a}
 .lg.grad{width:40px;background:linear-gradient(90deg,#ff6b6b,#ffd24a,#8ef5a6,#5ac8ff)}
@@ -235,7 +232,38 @@ button,select,input{font:inherit;color:inherit}
   .tab{padding:0 9px}
   .th .tinst{display:none}
   .device{grid-template-columns:minmax(0,1fr)}
-  .an-grid{grid-template-columns:minmax(0,1fr)}
   #status-right{display:none}
 }
 @media (prefers-reduced-motion:reduce){#playhead{box-shadow:none}}
+
+/* ---- instrument list: the picked instrument and what to do with it ---- */
+.pane-hint{float:right;color:var(--ink-faint)}
+.inst[draggable=true]{cursor:grab}
+.pick{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--edge-dark)}
+.pick-range{color:var(--ink-dim);font-size:12px;margin:-2px 0 6px 18px}
+.pick-acts{display:flex;flex-wrap:wrap;gap:4px}
+.pick-acts .sbtn{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pane-sub{font-size:11px;color:var(--ink-faint);margin:2px 0 4px;text-transform:uppercase;letter-spacing:.06em}
+.th.drop,.st-inst.drop .body{outline:2px dashed var(--sel);outline-offset:2px}
+.st-inst.drop .body{stroke:var(--sel);stroke-width:3}
+
+/* ---- construction and playing controls ---- */
+.controls{display:flex;flex-direction:column;gap:8px}
+.ctl-group{border:1px solid #0008;border-radius:5px;padding:6px 8px 8px;background:#0002}
+.ctl-group.build{background:linear-gradient(#2e333b55,#22262c55);box-shadow:inset 0 0 0 1px #ffffff0d}
+.ctl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:11px;color:var(--ink-dim);text-transform:uppercase;letter-spacing:.06em}
+.ctl-note{margin:6px 2px 0;font-size:11.5px;color:var(--ink-faint)}
+.sbtn.mini{height:20px;padding:0 7px;font-size:11px;text-transform:none;letter-spacing:0}
+.choice{display:flex;flex-direction:column;align-items:center;gap:5px;justify-content:center;min-width:88px}
+.choice .seg{margin:0}
+.choice .segb{height:24px;padding:0 9px;font-size:12px}
+.choice label{font-size:11px;color:#dde1e6}
+.inst-select{background:var(--well-2);color:#fff;border:1px solid #000;border-radius:3px;height:28px;font:bold 15px Tahoma,Verdana,sans-serif;padding:0 4px}
+.rack-title .inst-select{font-size:17px;height:30px}
+#co-mods .controls{margin-bottom:4px}
+#co-mods .ctl-group{padding:5px 6px 6px}
+#co-mods .choice{min-width:76px}
+#view-analyzer .an-box{flex:1}
+#view-device{overflow:auto}
+.device .controls{flex-direction:row;flex-wrap:wrap;align-items:stretch;margin:0 8px 8px}
+.device .ctl-group{flex:1 1 auto}

@@ -13,7 +13,7 @@
 namespace {
 std::string catalogue_text;
 daw::Stereo last;
-std::vector<double> mode_data;
+double params[daw::MAX_PARAMS];
 }
 
 EXPORT(daw_catalogue) const char* daw_catalogue() {
@@ -21,25 +21,17 @@ EXPORT(daw_catalogue) const char* daw_catalogue() {
 	return catalogue_text.c_str();
 }
 
+// The instrument's controls for the next render: write MAX_PARAMS values here (catalogue order)
+EXPORT(daw_params) double* daw_params() { return params; }
+
 // Returns the number of frames; the samples are at daw_left() and daw_right()
-EXPORT(daw_render) int daw_render(int instrument, int note, double velocity, double hold, double p0, double p1, double p2, double p3) {
-	const double p[4] = { p0, p1, p2, p3 };
-	last = daw::render(instrument, note, velocity, hold, p);
+EXPORT(daw_render) int daw_render(int instrument, int note, double velocity, double hold) {
+	last = daw::render(instrument, note, velocity, hold, params);
 	return int(last.left.size());
 }
 EXPORT(daw_left) float* daw_left() { return last.left.data(); }
 EXPORT(daw_right) float* daw_right() { return last.right.data(); }
 EXPORT(daw_rate) double daw_rate() { return daw::RATE; }
-
-// Returns the number of modes; data at daw_modes_data(): hz, t60, level_db, part for each
-EXPORT(daw_modes) int daw_modes(int instrument, int note, double p0, double p1, double p2, double p3) {
-	const double p[4] = { p0, p1, p2, p3 };
-	const auto m = daw::modes(instrument, note, p);
-	mode_data.clear();
-	for (const auto& x : m) { mode_data.push_back(x.hz); mode_data.push_back(x.t60); mode_data.push_back(x.level_db); mode_data.push_back(x.part); }
-	return int(m.size());
-}
-EXPORT(daw_modes_data) double* daw_modes_data() { return mode_data.data(); }
 
 // Room impulse response from a source to a stereo microphone (floor-plan coordinates x across, y deep,
 // z up; `facing` is the microphone's direction in the floor plane [rad]). kind: 0 XY cardioids at +-45

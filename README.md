@@ -2,6 +2,14 @@
 
 C++20 companion library to Kinsler's *Fundamentals of Acoustics*. Assisted with Claude Opus 5.5.
 
+## Try it
+
+[**audPhys Studio**](https://mementolanangwitch.github.io/audPhysLib/) is a small DAW built with the library and running in your browser: every
+note is computed from its physics in WebAssembly. It opens on a string quartet; press Play, move the
+players and the microphone, swap or rebuild the instruments, or draw pitch and dynamics lines over the notes.
+
+[![audPhys Studio: a string quartet on the stage, the piano roll showing the violin's pitch lines](apps/daw/studio.png)](https://mementolanangwitch.github.io/audPhysLib/)
+
 ## Layout
 
 ```

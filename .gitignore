@@ -16,3 +16,4 @@ build/
 notes/
 *.zip
 old/
+!apps/daw/studio.png

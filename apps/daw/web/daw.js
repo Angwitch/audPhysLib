@@ -11,6 +11,25 @@ const isBlack = (p) => [1, 3, 6, 8, 10].includes(p % 12);
 const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a' };
 const BPB = 4;  // beats per bar
 const SONG_KEY = 'audphys-studio-song-v2';  // v2: the string quartet demo (older saved songs are left alone)
+// Where the song and custom instruments are kept: the browser's storage, or, in the desktop program, files
+// in the user's data folder (read once at start, written in the background)
+const store = {
+  native: typeof window.audphysStoreSave === 'function',
+  files: {},
+  async load() { if (this.native) { try { this.files = (await window.audphysStoreLoad()) || {}; } catch (e) { this.files = {}; } } },
+  get(k) {
+    if (this.native) return this.files[k] ?? null;
+    try { return localStorage.getItem(k); } catch (e) { return null; }
+  },
+  set(k, v) {
+    if (this.native) { this.files[k] = v; window.audphysStoreSave(k, v).catch(() => status('Could not save to the data folder.')); return; }
+    try { localStorage.setItem(k, v); } catch (e) { /* private mode */ }
+  },
+  remove(k) {
+    if (this.native) { delete this.files[k]; window.audphysStoreSave(k, null).catch(() => {}); return; }
+    try { localStorage.removeItem(k); } catch (e) { /* ignore */ }
+  },
+};
 let uid = 1;
 
 // ================================================================================================
@@ -93,7 +112,9 @@ function arcPosition(stage, i, n) {
 const engine = {
   cat: null, workers: [], idle: [], queue: [], cache: new Map(), pending: new Map(), jobs: new Map(), nextId: 1,
   rendered: 0, ms: 0, listeners: [],
+  native: typeof window.audphysRender === 'function',
   async start() {
+    if (this.native) return this.startNative();
     const n = clamp((navigator.hardwareConcurrency || 4) - 1, 2, 4);
     const boot = (w) => new Promise((res, rej) => {
       w.onmessage = (e) => (e.data.type === 'ready' ? res(e.data.catalogue) : rej(new Error(e.data.message)));
@@ -112,6 +133,34 @@ const engine = {
       if (!first) { first = await this.mainThread(); }
     }
     this.cat = first;
+    this.byId = Object.fromEntries(this.cat.map((c, i) => [c.id, { ...c, index: i }]));
+    return this.cat;
+  },
+  // The desktop program: the engine runs natively on its own threads; each slot here is one note in flight
+  async startNative() {
+    const cat = await window.audphysCatalogue();
+    const threads = Math.max(2, +(await window.audphysThreads()) || 2);
+    const f32 = (b64) => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
+    for (let k = 0; k < threads; k++) {
+      const slot = {
+        postMessage: async (m) => {
+          try {
+            if (m.type === 'render') {
+              const r = await window.audphysRender(m.inst, m.note, m.vel, m.hold, m.params, m.curve);
+              slot.onmessage({ data: { type: 'done', id: m.id, L: f32(r.L), R: f32(r.R), ms: r.ms } });
+            } else if (m.type === 'room') {
+              const q = m.room, r = await window.audphysRoom(q.lx, q.ly, q.lz, q.alpha, q.sx, q.sy, q.sz, q.mx, q.my, q.mz, q.facing, q.kind, q.seed, q.inst, q.yaw);
+              slot.onmessage({ data: { type: 'room', id: m.id, L: f32(r.L), R: f32(r.R), t60: r.t60 } });
+            } else if (m.type === 'pattern') {
+              const r = await window.audphysPattern(m.inst, m.elev);
+              slot.onmessage({ data: { type: 'pattern', id: m.id, data: Float64Array.from(r.data), summary: r.summary } });
+            }
+          } catch (err) { slot.onmessage({ data: { type: 'error', id: m.id, message: String(err && err.message || err) } }); }
+        },
+      };
+      this.adopt(slot);
+    }
+    this.cat = cat;
     this.byId = Object.fromEntries(this.cat.map((c, i) => [c.id, { ...c, index: i }]));
     return this.cat;
   },
@@ -411,8 +460,8 @@ function defaults(inst) { return engine.byId[inst].params.map((p) => p.def); }
 // this browser and listed under the built-in instruments. A list key is a built-in id or 'custom:<id>'.
 const LIB_KEY = 'audphys-studio-instruments';
 let customs = [];
-try { customs = JSON.parse(localStorage.getItem(LIB_KEY) || '[]'); } catch (e) { customs = []; }
-function saveCustoms() { try { localStorage.setItem(LIB_KEY, JSON.stringify(customs)); } catch (e) { /* private mode */ } }
+function loadCustoms() { try { customs = JSON.parse(store.get(LIB_KEY) || '[]'); } catch (e) { customs = []; } }
+function saveCustoms() { store.set(LIB_KEY, JSON.stringify(customs)); }
 const customOf = (key) => (typeof key === 'string' && key.startsWith('custom:') ? customs.find((c) => 'custom:' + c.id === key) : null);
 // What a list key plays: the built-in instrument, its settings, and the name to show
 function resolve(key) {
@@ -429,7 +478,7 @@ function status(msg) { $('#status-left').textContent = msg; }
 let saveTimer = null;
 function changed(renderNeeded = true) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { try { localStorage.setItem(SONG_KEY, JSON.stringify(song)); } catch (e) { /* private mode */ } }, 400);
+  saveTimer = setTimeout(() => store.set(SONG_KEY, JSON.stringify(song)), 400);
   if (renderNeeded) prefetch();
 }
 
@@ -1854,9 +1903,11 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); });
 
 async function boot() {
+  await store.load();
+  loadCustoms();
   song = demoSong();
   try {
-    const saved = JSON.parse(localStorage.getItem(SONG_KEY) || 'null');
+    const saved = JSON.parse(store.get(SONG_KEY) || 'null');
     if (saved && saved.tracks && saved.tracks.length) { song = saved; uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
   } catch (e) { /* no storage */ }
   $('#tempo').value = song.tempo;
@@ -1880,9 +1931,9 @@ async function boot() {
   renderBrowser(); renderArrange(); renderDock(); renderMixer();
   setMainView('stage');
   const reset = el('button', 'sbtn', 'Reload demo'); reset.title = 'Discard edits and reload the demo song';
-  reset.onclick = () => { if (playing) pause(); try { localStorage.removeItem(SONG_KEY); } catch (e) { /* ignore */ } song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
+  reset.onclick = () => { if (playing) pause(); store.remove(SONG_KEY); song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
   document.querySelector('.arr-toolbar .spacer').before(reset);
-  status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
+  status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} ${engine.native ? 'native ' : ''}engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
   prefetch();
 }
 boot();

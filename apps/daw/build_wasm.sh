@@ -8,7 +8,7 @@ OUT=build-wasm
 mkdir -p $OUT
 FLAGS="--target=wasm32-wasi -O3 -std=c++20 -nostdinc++ -isystem /usr/lib/llvm-18/include/wasm32-wasi/c++/v1 -isystem /usr/include/wasm32-wasi -I$ROOT/include -Iengine -DNDEBUG"
 OBJS=""
-for f in $(ls $ROOT/src/*.cpp | grep -v export.cpp) engine/instruments.cpp engine/tables.cpp engine/wasm_api.cpp; do
+for f in $(ls $ROOT/src/*.cpp | grep -v export.cpp) engine/instruments.cpp engine/studio.cpp engine/tables.cpp engine/wasm_api.cpp; do
 	o=$OUT/$(basename $f .cpp).o
 	clang++ $FLAGS -c $f -o $o &
 	OBJS="$OBJS $o"

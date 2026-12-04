@@ -1,0 +1,141 @@
+// Checks the desktop studio's bridge without a window: JSON in, base64 out, the calls against the engine
+// called directly, many notes rendered at once on the thread pool (identical to rendering them one by
+// one: the engine's shared caches are safe), and the data folder.
+#include "bridge.hpp"
+#include "instruments.hpp"
+#include "studio.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+	std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
+	if (!ok) ++failures;
+}
+bool throws(const std::string& json) {
+	try { bridge::parse(json); } catch (const std::exception&) { return true; }
+	return false;
+}
+std::vector<float> floats(const std::string& b64) {
+	const auto bytes = bridge::unbase64(b64);
+	std::vector<float> x(bytes.size() / sizeof(float));
+	std::memcpy(x.data(), bytes.data(), x.size() * sizeof(float));
+	return x;
+}
+} // namespace
+
+int main() {
+	std::printf("JSON\n");
+	{
+		const auto v = bridge::parse(R"([1, -2.5e3, [0.1, 2], "a\"b\\c\u00e9\ud83c\udfb5", true, null, {"k": [3]}])");
+		check(v.num(0) == 1.0 && v.num(1) == -2500.0, "numbers");
+		check(v.at(2).numbers() == std::vector<double>{ 0.1, 2.0 }, "nested array");
+		check(v.at(3).text == "a\"b\\c\xc3\xa9\xf0\x9f\x8e\xb5", "string escapes, \\u and surrogate pairs to UTF-8");
+		check(v.at(4).number == 1.0 && v.at(5).kind == bridge::Value::Kind::Null, "literals");
+		check(v.at(6).fields.at("k").num(0) == 3.0, "object");
+		check(throws("[1, 2") && throws("[1,]") && throws("\"open") && throws("[1] x") && throws("[\"\\q\"]"), "malformed input is refused");
+		check(bridge::parse(bridge::quote("tab\there \"q\" \x01")).text == "tab\there \"q\" \x01", "quote round trip");
+	}
+
+	std::printf("Base64\n");
+	{
+		std::mt19937 rng(7);
+		bool ok = true;
+		for (std::size_t n = 0; n < 40; ++n) {
+			std::vector<unsigned char> b(n);
+			for (auto& x : b) x = (unsigned char)(rng() & 0xFF);
+			ok = ok && bridge::unbase64(bridge::base64(b.data(), b.size())) == b;
+		}
+		check(ok, "round trip, lengths 0-39");
+		check(bridge::base64("Man", 3) == "TWFu" && bridge::base64("Ma", 2) == "TWE=" && bridge::base64("M", 1) == "TQ==", "known encodings");
+	}
+
+	std::printf("Calls against the engine\n");
+	{
+		const auto cat = bridge::parse(bridge::catalogue("[]"));
+		check(cat.items.size() == daw::catalogue().size(), "catalogue");
+		const double P[daw::MAX_PARAMS] = { 1.0, 0.125, 0.6, 1.0, 1.0, 2.0, 1.0, 0.0 };
+		const auto direct = daw::render(0, 60, 0.75, 0.5, P, nullptr);
+		const auto r = bridge::parse(bridge::render("[0, 60, 0.75, 0.5, [1, 0.125, 0.6, 1, 1, 2, 1], [0, 0]]"));
+		check(floats(r.fields.at("L").text) == direct.left && floats(r.fields.at("R").text) == direct.right, "render: same samples as daw::render");
+		// a violin note with a slide on its pitch line
+		const int violin = 6;
+		daw::Expression e;
+		e.pitch = { { 0.3, 0.0 }, { 0.5, 100.0 } };
+		const double V[daw::MAX_PARAMS] = { 0.1, 1.0, 0.8, 1.0, 0.328, 1.0, 0.0, 0.0 };
+		const auto vd = daw::render(violin, 69, 0.75, 1.0, V, &e);
+		const auto vr = bridge::parse(bridge::render("[6, 69, 0.75, 1.0, [0.1, 1, 0.8, 1, 0.328, 1], [2, 0.3, 0, 0.5, 100, 0]]"));
+		check(floats(vr.fields.at("L").text) == vd.left, "render with a pitch line");
+		const auto room = bridge::parse(bridge::room("[12, 9, 5, 0.28, 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5]"));
+		const auto rd = daw::room_response({ 12, 9, 5, 0.28, 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5 });
+		check(floats(room.fields.at("L").text) == rd.left && std::abs(room.fields.at("t60").number - rd.t60) < 1e-5, "room response");
+		const auto pat = bridge::parse(bridge::pattern("[7, 0.1]"));
+		check(pat.fields.at("data").items.size() == 4 * 72 && !pat.fields.at("summary").text.empty(), "radiation pattern");
+		bool refused = false;
+		try { bridge::render("[42, 60, 0.7, 0.5, [], [0, 0]]"); } catch (const std::exception&) { refused = true; }
+		check(refused, "an unknown instrument is refused");
+	}
+
+	std::printf("Many notes at once\n");
+	{
+		// a mix that exercises every shared cache: bowed intonation, guitar tuning, marimba bars, glockenspiel
+		// lengths, clarinet calibration, a timpani of another size
+		struct Job { std::string req; std::string out; };
+		std::vector<Job> jobs;
+		const char* reqs[] = {
+			"[6, 69, 0.75, 1.0, [0.1, 1, 0.8, 1, 0.328, 1], [0, 0]]", "[7, 55, 0.7, 1.0, [0.1, 1, 0.8, 1, 0.38, 1], [0, 0]]",
+			"[8, 43, 0.7, 1.0, [0.1, 1, 0.8, 1, 0.69, 1.1], [0, 0]]", "[1, 47, 0.8, 0.5, [0.15, 0.35, 1, 1.1, 0.65, 1, 1], [0, 0]]",
+			"[2, 60, 0.8, 0.5, [0.45, 0.38, 0.008, 1, 1.2], [0, 0]]", "[3, 88, 0.8, 0.5, [0.7, 0.45, 2e-4, 1, 7, 30], [0, 0]]",
+			"[5, 62, 0.8, 1.0, [0.35, 1, 0.2, 7.0, 1.1], [0, 0]]", "[4, 45, 0.8, 0.5, [0.4, 0.75, 1e-3, 1.05, 1, 1], [0, 0]]",
+			"[0, 48, 0.8, 0.5, [1, 0.125, 0.6, 0.8, 1, 2, 1], [0, 0]]" };
+		for (int round = 0; round < 3; ++round)
+			for (const char* r : reqs) jobs.push_back({ r, {} });
+		std::atomic<int> done{ 0 };
+		const auto t0 = std::chrono::steady_clock::now();
+		{
+			bridge::Pool pool(8);
+			for (auto& j : jobs) pool.post([&j, &done] { j.out = bridge::render(j.req); ++done; });
+			while (done < int(jobs.size())) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		const double parallel = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		bool same = true;
+		for (const auto& j : jobs) {
+			const auto a = bridge::parse(j.out), b = bridge::parse(bridge::render(j.req));
+			same = same && a.fields.at("L").text == b.fields.at("L").text && a.fields.at("R").text == b.fields.at("R").text;
+		}
+		check(same, "27 notes on 8 threads: every sample identical to rendering them one at a time");
+		std::printf("        (%.1f s on 8 threads, %u cores)\n", parallel, std::thread::hardware_concurrency());
+	}
+
+	std::printf("Data folder\n");
+	{
+		const auto dir = std::filesystem::temp_directory_path() / "audphys-bridge-check";
+		std::filesystem::remove_all(dir);
+		bridge::set_data_dir(dir);
+		check(bridge::store_load("[]") == "{}", "empty when nothing is saved");
+		bridge::store_save(R"(["audphys-studio-song-v2", "{\"tempo\": 72, \"name\": \"Quartet \u00e9\"}"])");
+		bridge::store_save(R"(["audphys-studio-instruments", "[]"])");
+		const auto all = bridge::parse(bridge::store_load("[]"));
+		check(all.fields.size() == 2 && bridge::parse(all.fields.at("audphys-studio-song-v2").text).fields.at("tempo").number == 72.0,
+		      "saved text comes back");
+		check(bridge::parse(all.fields.at("audphys-studio-song-v2").text).fields.at("name").text == "Quartet \xc3\xa9", "non-ASCII text survives");
+		bridge::store_save(R"(["audphys-studio-instruments", null])");
+		check(bridge::parse(bridge::store_load("[]")).fields.size() == 1, "null removes a key");
+		bool refused = false;
+		try { bridge::store_save(R"(["../escape", "x"])"); } catch (const std::exception&) { refused = true; }
+		check(refused && !std::filesystem::exists(dir.parent_path() / "escape.json"), "a key cannot leave the data folder");
+		std::filesystem::remove_all(dir);
+	}
+
+	std::printf("%s\n", failures ? "FAILED" : "all bridge checks passed");
+	return failures ? 1 : 0;
+}

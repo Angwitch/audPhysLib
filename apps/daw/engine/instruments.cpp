@@ -4,10 +4,15 @@
 #include "audphys/audphys.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <memory>
+#if !defined(__wasm__)
+#include <mutex>
+#endif
 #include <numbers>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -19,6 +24,41 @@ using namespace audphys;
 namespace {
 
 const double PI = std::numbers::pi;
+
+// Results worth keeping (tunings, designs) live in caches shared by every thread that renders: the
+// desktop studio renders notes on several threads at once. In the WebAssembly build there are no
+// threads (each browser worker has its own copy), so the lock does nothing there.
+#if defined(__wasm__)
+struct Mutex { void lock() {} void unlock() {} };
+#else
+using Mutex = std::mutex;
+#endif
+struct Guard {
+	explicit Guard(Mutex& m) : m(m) { m.lock(); }
+	~Guard() { m.unlock(); }
+	Guard(const Guard&) = delete;
+	Guard& operator=(const Guard&) = delete;
+	Mutex& m;
+};
+template<class K, class V> class Cache {
+public:
+	explicit Cache(std::size_t limit) : limit(limit) {}
+	std::optional<V> find(const K& k) {
+		Guard g(m);
+		const auto it = map.find(k);
+		if (it == map.end()) return std::nullopt;
+		return it->second;
+	}
+	void store(const K& k, const V& v) {
+		Guard g(m);
+		if (map.size() >= limit) map.clear();
+		map[k] = v;
+	}
+private:
+	Mutex m;
+	std::map<K, V> map;
+	std::size_t limit;
+};
 double note_hz(int n) { return 440.0 * std::pow(2.0, (n - 69) / 12.0); }
 double lerp(double a, double b, double t) { return a + (b - a) * t; }
 double clamp01(double t) { return std::clamp(t, 0.0, 1.0); }
@@ -218,18 +258,17 @@ double guitar_coupled_hz(int s, double L, double T, double mu, const GuitarBuild
 double guitar_tension_computed(int n, int s, const GuitarBuild& b, double L, double mu) {
 	const auto& g = GUITAR[s];
 	auto cents = [&](double T) { return 1200.0 * std::log2(guitar_coupled_hz(s, L, T, mu, b) / note_hz(n)); };
-	static double offset[6];
-	static bool calibrated = false;
-	if (!calibrated) {
+	static const std::array<double, 6> offset = [] {
+		std::array<double, 6> o{};
 		const GuitarBuild d;
 		for (int k = 0; k < 6; ++k) {
 			const double m0 = GUITAR[k].tension / std::pow(2.0 * d.scale * note_hz(GUITAR[k].open), 2.0);
-			offset[k] = 1200.0 * std::log2(guitar_coupled_hz(k, d.scale, GUITAR[k].tension * std::pow(2.0, 2.0 * GUITAR_TUNE[k] / 1200.0), m0, d) /
-			                               note_hz(GUITAR[k].open));
+			o[std::size_t(k)] = 1200.0 * std::log2(guitar_coupled_hz(k, d.scale, GUITAR[k].tension * std::pow(2.0, 2.0 * GUITAR_TUNE[k] / 1200.0), m0, d) /
+			                                       note_hz(GUITAR[k].open));
 		}
-		calibrated = true;
-	}
-	const double target = n == g.open ? offset[s] : 0.0;
+		return o;
+	}();
+	const double target = n == g.open ? offset[std::size_t(s)] : 0.0;
 	double T = g.tension * b.tension;  // a rigid top would need exactly the set's tension
 	for (int it = 0; it < 40; ++it) {
 		const double e = cents(T) - target;
@@ -257,9 +296,9 @@ Stereo guitar_play(int n, int s, double T, const GuitarBuild& b, const double* P
 // Near a resonance of the top the computed pull is only approximate, so the note is then tuned as a
 // player would: plucked, its pitch measured, the tension corrected (at most twice; the result is kept)
 double guitar_tension(int n, int s, const GuitarBuild& b) {
-	static std::map<std::pair<int, GuitarBuild>, double> cache;
+	static Cache<std::pair<int, GuitarBuild>, double> cache(2000);
 	const auto key = std::make_pair(n, b);
-	if (auto it = cache.find(key); it != cache.end()) return it->second;
+	if (const auto hit = cache.find(key)) return *hit;
 	double L, mu;
 	guitar_geometry(n, s, b, L, mu);
 	double T = guitar_tension_computed(n, s, b, L, mu);
@@ -275,8 +314,7 @@ double guitar_tension(int n, int s, const GuitarBuild& b) {
 		fprev = fm;
 		T = next;
 	}
-	if (cache.size() > 2000) cache.clear();
-	cache[key] = T;
+	cache.store(key, T);
 	return T;
 }
 
@@ -374,10 +412,10 @@ double marimba_lambda(int wood) {
 }
 
 ModalModel marimba_model(int n, double eta, int wood, double width) {
-	static std::map<std::tuple<int, int, long>, ModalModel> cache;
+	static Cache<std::tuple<int, int, long>, ModalModel> cache(200);
 	const auto key = std::make_tuple(n, wood, std::lround(width * 1e4));
-	auto it = cache.find(key);
-	if (it == cache.end()) {
+	std::optional<ModalModel> model = cache.find(key);
+	if (!model) {
 		const auto& b = marimba_bar(n);
 		const Wood& wd = MARIMBA_WOOD[wood];
 		const double lam = marimba_lambda(wood);
@@ -390,12 +428,11 @@ ModalModel marimba_model(int n, double eta, int wood, double width) {
 		};
 		const double node = 0.224 * L;
 		beam.supports = { { { node, 0, 0 }, 2000.0 }, { { L - node, 0, 0 }, 2000.0 } };
-		if (cache.size() > 200) cache.clear();
-		it = cache.emplace(key, fem::modal_model(beam, 2 * PI * 12000.0, 0.0)).first;
+		model = fem::modal_model(beam, 2 * PI * 12000.0, 0.0);
+		cache.store(key, *model);
 	}
-	ModalModel m = it->second;
-	m.set_loss_factor(eta);
-	return m;
+	model->set_loss_factor(eta);
+	return *model;
 }
 
 Stereo marimba(int n, double vel, double, const double* P, const Expression*) {
@@ -438,16 +475,15 @@ bars::Bar glock_bar(double L, const GlockBuild& g) {
 }
 
 double glock_length(int n, const GlockBuild& g) {
-	static std::map<std::pair<int, GlockBuild>, double> cache;
+	static Cache<std::pair<int, GlockBuild>, double> cache(2000);
 	const auto key = std::make_pair(n, g);
-	auto it = cache.find(key);
-	if (it != cache.end()) return it->second;
+	if (const auto hit = cache.find(key)) return *hit;
 	const double f = note_hz(n);
 	const double L = brent([f, &g](double L) {
 		bars::BarModes m(glock_bar(L, g), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 2 * PI * 4.0 * f);
 		return (m.count() ? m.omega(0) / (2 * PI) : 1e6) - f;
 	}, 0.015, 0.6, 1e-10, std::size_t(200));
-	cache[key] = L;
+	cache.store(key, L);
 	return L;
 }
 
@@ -491,9 +527,9 @@ TimpaniDesign timpani_design(int n, double size, double kettle, double head) {
 		d.modes.assign(tables::timpani_modes + tn.first, tables::timpani_modes + tn.first + tn.count);
 		return d;
 	}
-	static std::map<std::tuple<int, long, long, long>, TimpaniDesign> cache;
+	static Cache<std::tuple<int, long, long, long>, TimpaniDesign> cache(60);
 	const auto key = std::make_tuple(n, std::lround(size * 1e4), std::lround(kettle * 1e4), std::lround(head * 1e4));
-	if (auto it = cache.find(key); it != cache.end()) return it->second;
+	if (auto hit = cache.find(key)) return *hit;
 	// as generate_tables.cpp, with the drum scaled
 	const Air air;
 	const double a = (n <= 47 ? 0.40 : 0.32) * size, sigma = 0.262 * head, V = 1.2 * PI * a * a * a * kettle;
@@ -520,8 +556,7 @@ TimpaniDesign timpani_design(int n, double size, double kettle, double head) {
 		}
 		d.modes.push_back(t);
 	}
-	if (cache.size() > 60) cache.clear();
-	cache[key] = d;
+	cache.store(key, d);
 	return d;
 }
 
@@ -621,10 +656,9 @@ double played_frequency(double length, const Clarinet& c, const double* P) {
 // The reed plays a little above the bore's resonance (more for low notes and strong breath). Like a
 // player, the instrument is tuned: two secant steps on the bore length, per note, reed and bore.
 double clarinet_length(int n, const Clarinet& c, const double* P) {
-	static std::map<std::tuple<int, long, long, long, long>, double> cache;
+	static Cache<std::tuple<int, long, long, long, long>, double> cache(2000);
 	const auto key = std::make_tuple(n, std::lround(P[0] * 100), std::lround(P[1] * 20), std::lround(c.radius * 1e6), std::lround(c.closing));
-	auto it = cache.find(key);
-	if (it != cache.end()) return it->second;
+	if (const auto hit = cache.find(key)) return *hit;
 	const double f = note_hz(n);
 	double L0 = bore_length(f, c.radius), f0 = played_frequency(L0, c, P);
 	double L = L0;
@@ -633,7 +667,7 @@ double clarinet_length(int n, const Clarinet& c, const double* P) {
 		L = L1;
 		if (f1 > 0.0 && std::abs(f1 - f0) > 1e-9) L = L1 + (f - f1) * (L1 - L0) / (f1 - f0);
 	}
-	cache[key] = L;
+	cache.store(key, L);
 	return L;
 }
 
@@ -781,9 +815,9 @@ Stereo bowed_play(const BowedFamily& f, int n, double vel, double hold, const do
 // player hears it and places the finger (or tunes the open string) to correct it. Here: the note is
 // bowed once at the standard bowing, its pitch measured and corrected, twice (the result is kept).
 double bowed_intonation(const BowedFamily& f, int n, const double* P) {
-	static std::map<std::tuple<const BowedFamily*, int, long, long, long>, double> cache;
+	static Cache<std::tuple<const BowedFamily*, int, long, long, long>, double> cache(2000);
 	const auto key = std::make_tuple(&f, n, std::lround(P[3] * 1e4), std::lround(P[4] * 1e5), std::lround(P[5] * 1e4));
-	if (auto it = cache.find(key); it != cache.end()) return it->second;
+	if (const auto hit = cache.find(key)) return *hit;
 	const double play[MAX_PARAMS] = { 0.1, 1.0, 0.8, P[3], P[4], P[5], 0.0, 0.0 };
 	const double f0 = note_hz(n);
 	double scale = 1.0;
@@ -792,8 +826,7 @@ double bowed_intonation(const BowedFamily& f, int n, const double* P) {
 		if (!(fm > 0.0) || std::abs(1200.0 * std::log2(fm / f0)) < 0.2) break;
 		scale *= f0 / fm;
 	}
-	if (cache.size() > 2000) cache.clear();
-	cache[key] = scale;
+	cache.store(key, scale);
 	return scale;
 }
 

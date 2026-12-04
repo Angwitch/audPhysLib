@@ -70,5 +70,55 @@ if(AUDPHYS_BUILD_DAW)
 		add_executable(daw_render_check apps/daw/engine/render_check.cpp apps/daw/engine/instruments.cpp apps/daw/engine/tables.cpp)
 		target_link_libraries(daw_render_check PRIVATE audphys)
 		target_compile_options(daw_render_check PRIVATE ${AUDPHYS_WARNINGS})
+
+		# The studio's engine as one library: the instruments, their tables, rooms and patterns
+		find_package(Threads REQUIRED)
+		add_library(daw_engine STATIC apps/daw/engine/instruments.cpp apps/daw/engine/studio.cpp apps/daw/engine/tables.cpp)
+		target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/engine)
+		target_link_libraries(daw_engine PUBLIC audphys Threads::Threads)
+		target_compile_options(daw_engine PRIVATE ${AUDPHYS_WARNINGS})
+
+		# The desktop studio's bridge (page <-> native engine) and its check, which needs no window
+		add_library(daw_bridge STATIC apps/daw/desktop/bridge.cpp)
+		target_include_directories(daw_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop)
+		target_link_libraries(daw_bridge PUBLIC daw_engine)
+		target_compile_options(daw_bridge PRIVATE ${AUDPHYS_WARNINGS})
+		add_executable(daw_bridge_check apps/daw/desktop/bridge_check.cpp)
+		target_link_libraries(daw_bridge_check PRIVATE daw_bridge)
+		target_compile_options(daw_bridge_check PRIVATE ${AUDPHYS_WARNINGS})
+	endif()
+endif()
+
+# ---- Desktop studio (apps/daw/desktop): the studio in a native window, engine native ---------------
+# Needs the webview library: on MSYS2, pacman -S mingw-w64-ucrt-x86_64-webview mingw-w64-ucrt-x86_64-webview2-loader;
+# elsewhere, an installed webview or its source tree (-D AUDPHYS_WEBVIEW_SOURCE=<path to webview>).
+option(AUDPHYS_BUILD_DESKTOP "Build the desktop studio (needs the webview library)" ON)
+set(AUDPHYS_WEBVIEW_SOURCE "" CACHE PATH "Source tree of the webview library, when it is not installed")
+if(AUDPHYS_BUILD_DESKTOP AND AUDPHYS_BUILD_DAW AND TARGET daw_bridge)
+	find_package(webview CONFIG QUIET)
+	if(NOT TARGET webview::core AND AUDPHYS_WEBVIEW_SOURCE)
+		set(WEBVIEW_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+		set(WEBVIEW_BUILD_STATIC_LIBRARY OFF CACHE BOOL "" FORCE)
+		set(WEBVIEW_USE_COMPAT_MINGW ON CACHE BOOL "" FORCE)
+		add_subdirectory(${AUDPHYS_WEBVIEW_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/webview EXCLUDE_FROM_ALL)
+	endif()
+	if(TARGET webview::core)
+		set(page ${CMAKE_CURRENT_BINARY_DIR}/generated/studio_page.hpp)
+		set(web ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/web)
+		add_custom_command(OUTPUT ${page}
+			COMMAND ${CMAKE_COMMAND} -DWEB=${web} -DOUT=${page} -P ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/embed.cmake
+			DEPENDS ${web}/index.html ${web}/daw.css ${web}/daw.js ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/embed.cmake
+			COMMENT "Embedding the studio page")
+		add_executable(audphys_studio WIN32 apps/daw/desktop/main.cpp ${page})
+		target_include_directories(audphys_studio PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+		target_link_libraries(audphys_studio PRIVATE daw_bridge webview::core)
+		# the window library's own headers are not held to this project's warning rules
+		target_compile_options(audphys_studio PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall>)
+		if(MINGW)
+			# one .exe that runs outside the MSYS2 shell: no libstdc++ / winpthread DLLs to ship
+			target_link_options(audphys_studio PRIVATE -static)
+		endif()
+	else()
+		message(STATUS "audPhys: desktop studio not built (webview library not found; see apps/daw/desktop/README.md)")
 	endif()
 endif()

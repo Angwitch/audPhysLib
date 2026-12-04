@@ -13,10 +13,19 @@ engine/tables.cpp             its output (generated; rebuild with the command be
 engine/render_check.cpp       native check: renders low/mid/high notes of each instrument, measures pitch;
                               `builds` renders every construction control at its limits, `guitar-frets`
                               every guitar note
+engine/studio.hpp/.cpp        room responses and radiation patterns for the stage (shared by browser and desktop)
 engine/wasm_api.cpp           the C interface the browser calls
+desktop/                      the desktop program: the same page in a native window, the engine native
+                              (see desktop/README.md)
 build_wasm.sh                 builds web/audphys_daw.wasm (clang wasm32 + WASI sysroot)
 web/                          the app: index.html, daw.css, daw.js, engine.worker.js, audphys_daw.wasm
 ```
+
+## Desktop version
+
+`desktop/` builds `audphys_studio` (`audphys_studio.exe` on Windows): the studio in its own window, rendering
+on every core but one with the engine compiled natively, and saving to your data folder instead of the
+browser's storage. Build steps: desktop/README.md.
 
 ## The stage
 

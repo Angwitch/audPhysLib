@@ -58,6 +58,10 @@ package: install it as above (CMake looks for it beside the compiler, `C:\msys64
 at a copy of its source with `-D AUDPHYS_WEBVIEW_SOURCE=<path to webview>`
 (https://github.com/webview/webview, version 0.12).
 
+"Could NOT find MSWebView2" means Microsoft's `WebView2.h` is missing: it comes with
+`mingw-w64-ucrt-x86_64-webview2-loader` (installed as `C:\msys64\ucrt64\include\WebView2.h`), where CMake
+looks for it. Elsewhere, pass its folder's parent with `-D MSWebView2_ROOT=<folder>`.
+
 ## Build on Linux
 
 ```

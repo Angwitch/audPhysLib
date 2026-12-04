@@ -23,8 +23,11 @@ embed.cmake        inlines ../web/index.html, daw.css and daw.js into one page, 
 Once, in the MSYS2 UCRT64 terminal:
 
 ```
+pacman -Syu      # update MSYS2's package list first; if it closes the terminal, reopen it and run it again
 pacman -S mingw-w64-ucrt-x86_64-webview mingw-w64-ucrt-x86_64-webview2-loader
 ```
+
+"target not found" for either package means the package list is out of date: run `pacman -Syu`.
 
 Then, from the repository root:
 

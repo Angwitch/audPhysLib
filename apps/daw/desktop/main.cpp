@@ -311,9 +311,15 @@ bool has_arg(const std::string& args, const char* flag) { return args.find(flag)
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmd, int) {
 	const std::string args = cmd ? cmd : "";
 	const bool self_test = has_arg(args, "--self-test");
-	if (self_test && AttachConsole(ATTACH_PARENT_PROCESS)) {  // print to the terminal it was started from
-		std::freopen("CONOUT$", "w", stdout);
-		std::freopen("CONOUT$", "w", stderr);
+	if (self_test) {
+		// Print where it was started from: into a pipe or file if it was given one (MSYS2's terminal,
+		// PowerShell's "| Out-Host"), otherwise into the console window it was started from
+		const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+		const bool given = out && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_UNKNOWN;
+		if (!given && AttachConsole(ATTACH_PARENT_PROCESS)) {
+			std::freopen("CONOUT$", "w", stdout);
+			std::freopen("CONOUT$", "w", stderr);
+		}
 	}
 	return run(self_test, has_arg(args, "--devtools"));
 }

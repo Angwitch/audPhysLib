@@ -29,24 +29,34 @@ pacman -S mingw-w64-ucrt-x86_64-webview mingw-w64-ucrt-x86_64-webview2-loader
 
 "target not found" for either package means the package list is out of date: run `pacman -Syu`.
 
-Then, from the repository root:
+Then, from the repository root, in PowerShell or the MSYS2 terminal:
 
 ```
 cmake -S . -B build                         # re-run in your existing build folder: it finds webview now
 cmake --build build -j
-./build/audphys_studio.exe --self-test      # renders the demo; saves, reopens and exports it to a temporary
-                                            # folder (project, mix, stems, MIDI); prints a report
-./build/audphys_studio.exe                  # the studio
 ```
+
+Check that the configure step did not warn "the desktop studio (audphys_studio) will NOT be built", and
+that `build` now holds `audphys_studio.exe`. Then:
+
+```
+.\build\audphys_studio.exe --self-test | Out-Host    # PowerShell
+./build/audphys_studio.exe --self-test               # MSYS2 terminal
+```
+
+The self-test renders the demo; saves, reopens and exports it to a temporary folder (project, mix,
+stems, MIDI); prints a report ending in "self-test passed". (In PowerShell, `| Out-Host` makes it wait
+for the program and print the report.) `.\build\audphys_studio.exe` alone opens the studio.
 
 `audphys_studio.exe` is linked statically: it runs on its own, outside the MSYS2 terminal. It needs the
 WebView2 runtime, which Windows 10 and 11 include. `--devtools` opens it with the browser's developer
 tools enabled (right-click > Inspect). The macOS build has no file dialogs yet: there, Save and Export
 report that they are not available.
 
-If the configure step prints "desktop studio not built (webview library not found)", CMake did not find
-the webview package: install it as above, or point CMake at a copy of its source with
-`-D AUDPHYS_WEBVIEW_SOURCE=<path to webview>` (https://github.com/webview/webview, version 0.12).
+If the configure step warns that the desktop studio will not be built, CMake did not find the webview
+package: install it as above (CMake looks for it beside the compiler, `C:\msys64\ucrt64`), or point CMake
+at a copy of its source with `-D AUDPHYS_WEBVIEW_SOURCE=<path to webview>`
+(https://github.com/webview/webview, version 0.12).
 
 ## Build on Linux
 

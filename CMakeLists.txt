@@ -112,6 +112,9 @@ if(AUDPHYS_BUILD_DESKTOP AND AUDPHYS_BUILD_DAW AND TARGET daw_bridge)
 		add_executable(audphys_studio WIN32 apps/daw/desktop/main.cpp ${page})
 		target_include_directories(audphys_studio PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 		target_link_libraries(audphys_studio PRIVATE daw_bridge webview::core)
+		if(WIN32)
+			target_link_libraries(audphys_studio PRIVATE comdlg32)  # the file dialogs
+		endif()
 		# the window library's own headers are not held to this project's warning rules
 		target_compile_options(audphys_studio PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall>)
 		if(MINGW)

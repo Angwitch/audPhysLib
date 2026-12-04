@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -133,6 +134,36 @@ int main() {
 		bool refused = false;
 		try { bridge::store_save(R"(["../escape", "x"])"); } catch (const std::exception&) { refused = true; }
 		check(refused && !std::filesystem::exists(dir.parent_path() / "escape.json"), "a key cannot leave the data folder");
+		std::filesystem::remove_all(dir);
+	}
+
+	std::printf("Files\n");
+	{
+		const auto dir = std::filesystem::temp_directory_path() / "audphys-bridge-files \xc3\xa9";  // a space and an accent
+		std::filesystem::remove_all(dir);
+		std::filesystem::create_directories(dir);
+		const std::string path = bridge::utf8_of(dir / "song.audphys");
+		const std::string text = "{\"name\": \"Quartet \xc3\xa9\", \"line\": \"a\\nb\"}";
+		bridge::file_write("[" + bridge::quote(path) + "," + bridge::quote(bridge::base64(text.data(), text.size())) + ", false]");
+		check(bridge::parse(bridge::file_read("[" + bridge::quote(path) + "]")).text == text, "a project written and read back");
+		// in pieces, the way the page sends a large export; a new write replaces the file
+		std::vector<unsigned char> bytes(1000);
+		for (std::size_t k = 0; k < bytes.size(); ++k) bytes[k] = static_cast<unsigned char>(k * 7);
+		const std::string wav = bridge::utf8_of(dir / "mix.wav");
+		for (int piece = 0; piece < 4; ++piece)
+			bridge::file_write("[" + bridge::quote(wav) + "," + bridge::quote(bridge::base64(bytes.data() + 250 * piece, 250)) + "," + (piece ? "true" : "false") + "]");
+		std::vector<unsigned char> back(std::filesystem::file_size(bridge::path_of(wav)));
+		std::ifstream f(bridge::path_of(wav), std::ios::binary);
+		const bool read = static_cast<bool>(f.read(reinterpret_cast<char*>(back.data()), static_cast<std::streamsize>(back.size())));
+		check(read && back == bytes, "an export sent in four pieces arrives whole");
+		bridge::file_write("[" + bridge::quote(wav) + "," + bridge::quote(bridge::base64(bytes.data(), 10)) + ", false]");
+		check(std::filesystem::file_size(bridge::path_of(wav)) == 10, "writing again replaces the file");
+		bool missing = false;
+		try { bridge::file_read("[" + bridge::quote(bridge::utf8_of(dir / "nothing.audphys")) + "]"); } catch (const std::exception&) { missing = true; }
+		check(missing, "a missing file is an error, not empty text");
+		bool nowhere = false;
+		try { bridge::file_write("[" + bridge::quote(bridge::utf8_of(dir / "no" / "such" / "x.wav")) + ", \"AAAA\", false]"); } catch (const std::exception&) { nowhere = true; }
+		check(nowhere, "a folder that does not exist is an error");
 		std::filesystem::remove_all(dir);
 	}
 

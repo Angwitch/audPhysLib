@@ -2,15 +2,18 @@
 
 The studio in a native window, with the physics engine running natively on every core but one, instead
 of in WebAssembly workers. The page is the same as the web version (`../web`), compiled into the
-program; the song and your custom instruments are saved in your data folder:
+program. Projects and exports (WAV, MIDI) are saved where you choose in the system's file dialogs; the
+working copy of the song, your custom instruments and the recent-projects list are kept in your data
+folder:
 
 - Windows: `%APPDATA%\audPhys Studio\`
 - Linux and macOS: `~/.config/audphys-studio/`
 
 ```
-main.cpp           the window (webview library: WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS)
-bridge.hpp/.cpp    what the page calls: render, room, pattern, catalogue, storage; JSON in, base64 audio out;
-                   the thread pool
+main.cpp           the window (webview library: WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS),
+                   the file dialogs (Windows' common dialogs, GTK's file chooser), the self-test
+bridge.hpp/.cpp    what the page calls: render, room, pattern, catalogue, storage, file read/write; JSON in,
+                   base64 audio out; the thread pool
 bridge_check.cpp   checks the bridge without a window (builds everywhere, no webview needed)
 embed.cmake        inlines ../web/index.html, daw.css and daw.js into one page, as a C++ byte array
 ```
@@ -28,13 +31,15 @@ Then, from the repository root:
 ```
 cmake -S . -B build                         # re-run in your existing build folder: it finds webview now
 cmake --build build -j
-./build/audphys_studio.exe --self-test      # renders the demo, saves to the data folder, prints a report
+./build/audphys_studio.exe --self-test      # renders the demo; saves, reopens and exports it to a temporary
+                                            # folder (project, mix, stems, MIDI); prints a report
 ./build/audphys_studio.exe                  # the studio
 ```
 
 `audphys_studio.exe` is linked statically: it runs on its own, outside the MSYS2 terminal. It needs the
 WebView2 runtime, which Windows 10 and 11 include. `--devtools` opens it with the browser's developer
-tools enabled (right-click > Inspect).
+tools enabled (right-click > Inspect). The macOS build has no file dialogs yet: there, Save and Export
+report that they are not available.
 
 If the configure step prints "desktop studio not built (webview library not found)", CMake did not find
 the webview package: install it as above, or point CMake at a copy of its source with

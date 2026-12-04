@@ -13,6 +13,10 @@
 //   audphysPattern(inst, elevation)                        -> {"data": [4 x 72 gains], "summary": "..."}
 //   audphysStoreLoad()                                     -> {"<key>": "<text>", ...}
 //   audphysStoreSave(key, text)                            -> true
+//   audphysFileWrite(path, base64, append)                 -> true   (projects and exports, in pieces)
+//   audphysFileRead(path)                                  -> the file's text
+//
+// The file dialogs (audphysFileDialog) and the window title belong to the window: see main.cpp.
 //
 // Audio travels as base64 of little-endian 32-bit floats (a third of the size of JSON numbers).
 
@@ -54,6 +58,12 @@ std::string room(const std::string& req);
 std::string pattern(const std::string& req);
 std::string store_load(const std::string& req);
 std::string store_save(const std::string& req);
+std::string file_write(const std::string& req);
+std::string file_read(const std::string& req);
+
+// A UTF-8 path from the page as a filesystem path (wide on Windows), and back
+std::filesystem::path path_of(const std::string& utf8);
+std::string utf8_of(const std::filesystem::path& p);
 
 // Where the studio keeps its song and custom instruments: %APPDATA%\audPhys Studio on Windows,
 // $XDG_CONFIG_HOME/audphys-studio (or ~/.config/audphys-studio) elsewhere. Overridable for tests.

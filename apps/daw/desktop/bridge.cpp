@@ -352,6 +352,49 @@ std::string store_save(const std::string& req) {
 }
 
 // =====================================================================================================
+// Files the page chose with a dialog: projects (text) and exports (WAV, MIDI; sent in pieces of a few MB)
+// =====================================================================================================
+std::filesystem::path path_of(const std::string& utf8) {
+	return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+std::string utf8_of(const std::filesystem::path& p) {
+	const std::u8string u = p.u8string();
+	return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+}
+
+std::string file_write(const std::string& req) {
+	const Value a = parse(req);
+	const Value& path = a.at(0);
+	const Value& data = a.at(1);
+	if (path.kind != Value::Kind::String || path.text.empty()) throw std::runtime_error("bridge: no file name");
+	if (data.kind != Value::Kind::String) throw std::runtime_error("bridge: file data must be base64 text");
+	const bool append = a.items.size() > 2 && a.at(2).kind == Value::Kind::Bool && a.at(2).number != 0.0;
+	const auto file = path_of(path.text);
+	const std::vector<unsigned char> bytes = unbase64(data.text);
+	std::ofstream out(file, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+	out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+	out.close();
+	if (!out) throw std::runtime_error("could not write " + path.text);
+	return "true";
+}
+
+std::string file_read(const std::string& req) {
+	const Value a = parse(req);
+	const Value& path = a.at(0);
+	if (path.kind != Value::Kind::String || path.text.empty()) throw std::runtime_error("bridge: no file name");
+	const auto file = path_of(path.text);
+	std::error_code ec;
+	const auto size = std::filesystem::file_size(file, ec);
+	if (ec) throw std::runtime_error("could not open " + path.text);
+	if (size > (std::uintmax_t{64} << 20)) throw std::runtime_error(path.text + " is too large for a project");
+	std::ifstream in(file, std::ios::binary);
+	std::string text(static_cast<std::size_t>(size), '\0');
+	in.read(text.data(), static_cast<std::streamsize>(text.size()));
+	if (!in) throw std::runtime_error("could not read " + path.text);
+	return quote(text);
+}
+
+// =====================================================================================================
 // Thread pool
 // =====================================================================================================
 Pool::Pool(std::size_t n) {

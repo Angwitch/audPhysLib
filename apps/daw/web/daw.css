@@ -291,3 +291,19 @@ button,select,input{font:inherit;color:inherit}
 .strip>*{flex-shrink:0}
 .strip .fader-row{flex:1 1 auto;min-height:48px}
 .strip .sname{min-height:18px;line-height:14px}
+
+/* File menu and project name */
+.file-box{position:relative;display:flex;align-items:center;gap:8px;min-width:0;flex:0 1 auto}
+.fbtn{height:30px;padding:0 10px;border-radius:4px;border:1px solid var(--edge-dark);background:linear-gradient(#5b5f67,#41444a);box-shadow:inset 0 1px 0 #7a7f88,0 1px 1px #0008;color:#e3e6ea;font:inherit;font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer}
+.fbtn svg{width:10px;height:10px;fill:none;stroke:#d7dbe0;stroke-width:1.5}
+.fbtn:hover,.fbtn.on{background:linear-gradient(#666b74,#4a4d54)}
+.proj-name{font-size:13px;color:#cfd3d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.file-menu{position:absolute;top:36px;left:0;z-index:50;min-width:290px;padding:4px;display:flex;flex-direction:column;background:#2f3236;border:1px solid var(--edge-dark);border-radius:5px;box-shadow:0 8px 24px #000a}
+.file-menu[hidden]{display:none}
+.fm-item{display:flex;justify-content:space-between;align-items:center;gap:16px;text-align:left;padding:6px 10px;border:0;border-radius:3px;background:none;color:#e3e6ea;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.fm-item:hover:not(:disabled){background:#4a6fa5}
+.fm-item:disabled{color:#777;cursor:default}
+.fm-item kbd{font:inherit;font-size:11px;color:#9aa0a8;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.fm-sep{border-top:1px solid #45494f;margin:4px 2px 2px;padding:3px 8px 1px;font-size:11px;color:#8c929a;text-transform:uppercase;letter-spacing:.05em}
+.fm-sep:empty{padding:0;margin:4px 2px}
+.fm-none{padding:4px 10px;font-size:12px;color:#888}

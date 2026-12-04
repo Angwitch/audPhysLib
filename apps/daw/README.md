@@ -24,8 +24,33 @@ web/                          the app: index.html, daw.css, daw.js, engine.worke
 ## Desktop version
 
 `desktop/` builds `audphys_studio` (`audphys_studio.exe` on Windows): the studio in its own window, rendering
-on every core but one with the engine compiled natively, and saving to your data folder instead of the
-browser's storage. Build steps: desktop/README.md.
+on every core but one with the engine compiled natively, saving its working copy to your data folder
+instead of the browser's storage, and saving projects and exports through the system's file dialogs.
+Build steps: desktop/README.md.
+
+## Projects and export
+
+The File menu (top left, beside the project's name; a dot after the name means unsaved changes):
+
+- **New project**, **Open…**, **Open the demo**, **Save**, **Save as…** (Ctrl+N, Ctrl+O, Ctrl+S,
+  Ctrl+Shift+S). A project file (`.audphys`) is JSON: the song (tracks, clips, notes and their lines,
+  mixer, stage and room) and the custom instruments it uses, so it opens on another computer with
+  them. Opening one adds its custom instruments to your list.
+- **Recent**: the last projects you saved or opened. The desktop program keeps their paths; a browser
+  cannot reopen a path, so it keeps a copy of each of the last six instead.
+- **Export**: the **mix** as a WAV file (Ctrl+E; 48 kHz, 24-bit stereo, exactly what you hear: mute and
+  solo, volumes, pan or the room, the master compressor); **stems**, one WAV per track (each alone
+  through its room position, before the master compressor, all the same length so they line up from
+  the start in any editor); and the **notes** as a MIDI file (one track per instrument with a General
+  MIDI sound standing in for it; pitch lines become pitch bend with a range of ±12 semitones, dynamics
+  lines become expression, CC 11; MIDI bends a whole channel, so overlapping notes on one track share
+  a bend).
+
+Export renders faster than real time: any notes not yet rendered are rendered first, then the song is
+played through the same audio graph as playback in an `OfflineAudioContext`. The desktop program saves
+through the system's file dialogs; Chrome and Edge use their file pickers (stems: pick a folder); other
+browsers download the files and open projects with an upload button. The working copy of the song is
+also kept between visits (browser storage, or the desktop program's data folder), as before.
 
 ## The stage
 

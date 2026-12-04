@@ -14,6 +14,12 @@
   <!-- Transport bar -->
   <header id="transport" class="panel">
     <div class="brand"><span class="brand-mark">aP</span><span class="brand-name">audPhys<b>Studio</b></span></div>
+    <div class="file-box">
+      <button class="fbtn" id="btn-file" title="Projects and export (Ctrl+S save, Ctrl+O open, Ctrl+E export)">File <svg viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3"/></svg></button>
+      <span class="proj-name" id="proj-name">Untitled</span>
+      <div class="file-menu panel" id="file-menu" hidden></div>
+      <input type="file" id="open-file" accept=".audphys,application/json" hidden>
+    </div>
     <div class="tbtns">
       <button class="tb" id="btn-home" title="Return to start (Home)"><svg viewBox="0 0 20 20"><rect x="4" y="5" width="2.5" height="10"/><path d="M16 5v10L7.5 10z"/></svg></button>
       <button class="tb" id="btn-stop" title="Stop"><svg viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10"/></svg></button>

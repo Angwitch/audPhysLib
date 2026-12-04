@@ -225,6 +225,7 @@ const engine = {
       if (job.cb) call(job.cb, d);
     } else {
       for (const cb of waiting) call(cb, null);
+      if (job.cb && job.msg.type === 'room') call(job.cb, {});  // a room that failed: no response, and no wait
       status(`Could not render ${noteName(job.msg.note)}: ${d.message}`);
     }
   },
@@ -478,7 +479,8 @@ function status(msg) { $('#status-left').textContent = msg; }
 let saveTimer = null;
 function changed(renderNeeded = true) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store.set(SONG_KEY, JSON.stringify(song)), 400);
+  saveTimer = setTimeout(() => { store.set(SONG_KEY, JSON.stringify(song)); rememberProject(); }, 400);
+  markDirty();
   if (renderNeeded) prefetch();
 }
 
@@ -1902,9 +1904,426 @@ window.addEventListener('keyup', (e) => {
 });
 window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); });
 
+
+// ================================================================================================
+// Projects and files: named project files (.audphys), recent projects, export of the mix, stems
+// (WAV) and the notes (MIDI). The desktop program gives the page native file dialogs and disk access
+// (window.audphysFileDialog / FileWrite / FileRead); a browser uses its file pickers where it has them
+// (Chrome, Edge), and otherwise downloads and an upload button.
+// ================================================================================================
+const PROJECT_KEY = 'audphys-studio-project', RECENT_KEY = 'audphys-studio-recent';
+const desk = typeof window.audphysFileDialog === 'function';
+let project = { name: 'Untitled', path: null, handle: null, dirty: false };
+function showProject() {
+  $('#proj-name').textContent = project.name + (project.dirty ? ' •' : '');
+  $('#proj-name').title = project.path || (project.dirty ? 'Unsaved changes' : 'Saved');
+  document.title = `${project.dirty ? '• ' : ''}${project.name} - audPhys Studio`;
+  if (desk && window.audphysSetTitle) window.audphysSetTitle(document.title).catch(() => {});
+}
+function markDirty() { if (!project.dirty) { project.dirty = true; showProject(); } }
+function rememberProject() { store.set(PROJECT_KEY, JSON.stringify({ name: project.name, path: project.path, dirty: project.dirty })); }
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Untitled';
+
+// A song for an empty project: one piano track with an empty clip
+function emptySong() {
+  const s = { tempo: 100, bars: 18, loop: [0, 16], stage: defaultStage(), tracks: [] };
+  const pos = { x: s.stage.mic.x, y: s.stage.mic.y - 2.6 };
+  s.tracks.push({ id: uid++, name: 'Piano', inst: 'piano', vol: -6, pan: 0, mute: false, solo: false, params: null, pos, facing: faceMic(s.stage, pos),
+    clips: [{ id: uid++, bar: 0, len: 4, name: 'Clip', notes: [] }] });
+  return s;
+}
+// Replace the song: the old tracks' audio is disconnected, the new one checked, drawn and rendered
+function loadSong(next) {
+  if (playing) pause();
+  for (const b of buses.values()) { try { b.an.disconnect(); } catch (e) { /* gone */ } }
+  buses.clear();
+  song = next;
+  if (!song.stage) song.stage = defaultStage();
+  if (!song.tracks || !song.tracks.length) song.tracks = emptySong().tracks;
+  uid = 1 + Math.max(uid, ...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)]));
+  for (const t of song.tracks) {
+    if (!engine.byId[t.inst]) t.inst = 'piano';
+    const d = defaults(t.inst);
+    t.params = Array.isArray(t.params) ? d.map((v, k) => (k < t.params.length ? t.params[k] : v)) : d;
+    if (t.custom && !customs.some((c) => c.id === t.custom)) delete t.custom;
+  }
+  song.tracks.forEach((t, i) => { if (!t.pos) t.pos = arcPosition(song.stage, i, song.tracks.length); if (t.facing == null) t.facing = faceMic(song.stage, t.pos); });
+  posBeat = 0; selTrack = 0; stageSel = null; roll.scroll = null; roll.sel = null;
+  selClip = song.tracks[0].clips[0] ? song.tracks[0].clips[0].id : null; selInst = keyOfTrack(song.tracks[0]);
+  $('#tempo').value = song.tempo; $('#room-on').checked = song.stage.on;
+  if (ctx) { for (const t of song.tracks) bus(t); applyMix(); }
+  renderAll(); drawPlayhead(); prefetch();
+  store.set(SONG_KEY, JSON.stringify(song));
+}
+const unsavedOk = (what) => { if (!project.dirty) return true; try { return window.confirm(`${project.name} has unsaved changes. ${what} anyway?`); } catch (e) { return true; } };
+
+// ---- The project file: the song and the custom instruments it uses
+function projectText() {
+  const used = new Set(song.tracks.map((t) => t.custom).filter(Boolean));
+  return JSON.stringify({ format: 'audphys-project', version: 1, name: project.name, saved: new Date().toISOString(), song,
+    instruments: customs.filter((c) => used.has(c.id)) });
+}
+function openText(text, name, where) {
+  let p;
+  try { p = JSON.parse(text); } catch (e) { throw new Error('this is not an audPhys project (not JSON)'); }
+  if (!p || p.format !== 'audphys-project' || !p.song || !Array.isArray(p.song.tracks)) throw new Error('this is not an audPhys project');
+  let added = 0;
+  for (const cu of p.instruments || []) if (cu && cu.id && !customs.some((c) => c.id === cu.id) && engine.byId[cu.base]) { customs.push(cu); added++; }
+  if (added) { saveCustoms(); renderBrowser(); }
+  loadSong(p.song);
+  project = { name: p.name || name, path: where.path || null, handle: where.handle || null, dirty: false };
+  showProject(); rememberProject(); addRecent(text);
+  status(`Opened ${project.name}${added ? `; ${added} custom instrument${added > 1 ? 's' : ''} added to the list` : ''}.`);
+}
+
+// ---- Bytes to a file and back
+const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); };
+const utf8 = (text) => new TextEncoder().encode(text);
+async function writeDesk(path, bytes) {
+  const CH = 3 << 20;
+  for (let i = 0; i < bytes.length || i === 0; i += CH) {
+    await window.audphysFileWrite(path, b64(bytes.subarray(i, i + CH)), i > 0);
+    if (bytes.length === 0) break;
+  }
+}
+function download(name, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = el('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+const pickerTypes = { project: { description: 'audPhys project', accept: { 'application/json': ['.audphys'] } },
+  wav: { description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } }, midi: { description: 'MIDI file', accept: { 'audio/midi': ['.mid'] } } };
+// Ask where to save a new file; returns {path} (desktop), {handle} (browser picker), {download} or null (cancelled)
+async function askSave(kind, name) {
+  const ext = { project: 'audphys', wav: 'wav', midi: 'mid' }[kind];
+  if (desk) {
+    const path = await window.audphysFileDialog('save', name + '.' + ext, pickerTypes[kind].description, ext);
+    return path ? { path } : null;
+  }
+  if (window.showSaveFilePicker) {
+    try { return { handle: await window.showSaveFilePicker({ suggestedName: name + '.' + ext, types: [pickerTypes[kind]] }) }; }
+    catch (e) { if (e && e.name === 'AbortError') return null; /* not allowed here: fall back to a download */ }
+  }
+  return { download: name + '.' + ext };
+}
+async function writeTo(where, bytes, type) {
+  if (where.path) await writeDesk(where.path, bytes);
+  else if (where.handle) { const w = await where.handle.createWritable(); await w.write(bytes); await w.close(); }
+  else download(where.download, bytes, type);
+}
+const fileName = (where) => (where.path ? where.path.split(/[\\/]/).pop() : where.handle ? where.handle.name : where.download);
+
+// ---- New, open, save
+function newProject() {
+  if (!unsavedOk('Start a new project')) return;
+  loadSong(emptySong());
+  project = { name: 'Untitled', path: null, handle: null, dirty: false };
+  showProject(); rememberProject();
+  status('New project: one piano track. Add instruments from the list.');
+}
+function openDemo() {
+  if (!unsavedOk('Open the demo')) return;
+  loadSong(demoSong());
+  project = { name: 'String quartet demo', path: null, handle: null, dirty: false };
+  showProject(); rememberProject();
+  status('Opened the string quartet demo.');
+}
+async function saveProject(as) {
+  try {
+    let where = !as && (project.path ? { path: project.path } : project.handle ? { handle: project.handle } : null);
+    if (!where) {
+      where = await askSave('project', safeName(project.name === 'Untitled' ? 'My song' : project.name));
+      if (!where) return false;
+      project.name = fileName(where).replace(/\.audphys$/i, '');
+    }
+    const text = projectText();
+    await writeTo(where, utf8(text), 'application/json');
+    project.path = where.path || null; project.handle = where.handle || null; project.dirty = false;
+    showProject(); rememberProject(); addRecent(text);
+    status(where.download ? `Downloaded ${where.download}. (If nothing was saved, this page cannot save files here: use the desktop program or the GitHub Pages copy.)` : `Saved ${fileName(where)}.`);
+    return true;
+  } catch (err) { status('Could not save: ' + (err && err.message || err)); return false; }
+}
+async function openProject() {
+  if (!unsavedOk('Open another project')) return;
+  try {
+    if (desk) {
+      const path = await window.audphysFileDialog('open', '', pickerTypes.project.description, 'audphys');
+      if (!path) return;
+      openText(await window.audphysFileRead(path), path.split(/[\\/]/).pop().replace(/\.audphys$/i, ''), { path });
+    } else if (window.showOpenFilePicker) {
+      let handle;
+      try { [handle] = await window.showOpenFilePicker({ types: [pickerTypes.project] }); }
+      catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
+      if (handle) { const f = await handle.getFile(); openText(await f.text(), f.name.replace(/\.audphys$/i, ''), { handle }); return; }
+      $('#open-file').click();
+    } else $('#open-file').click();
+  } catch (err) { status('Could not open: ' + (err && err.message || err)); }
+}
+$('#open-file').onchange = async (e) => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try { openText(await f.text(), f.name.replace(/\.audphys$/i, ''), {}); } catch (err) { status('Could not open: ' + err.message); }
+};
+
+// ---- Recent projects: paths in the desktop program; in a browser, a copy of each (it cannot reopen a path)
+let recent = [];
+function loadRecent() { try { recent = JSON.parse(store.get(RECENT_KEY) || '[]'); } catch (e) { recent = []; } }
+function addRecent(text) {
+  const entry = { name: project.name, path: project.path, at: Date.now() };
+  if (!desk) entry.text = text;
+  recent = [entry, ...recent.filter((r) => (desk ? r.path !== entry.path : r.name !== entry.name))].slice(0, desk ? 10 : 6);
+  store.set(RECENT_KEY, JSON.stringify(recent));
+}
+async function openRecent(r) {
+  if (!unsavedOk('Open another project')) return;
+  try {
+    if (r.path && desk) openText(await window.audphysFileRead(r.path), r.name, { path: r.path });
+    else if (r.text) openText(r.text, r.name, {});
+  } catch (err) {
+    status(`Could not open ${r.name}: ${err && err.message || err}`);
+    recent = recent.filter((x) => x !== r); store.set(RECENT_KEY, JSON.stringify(recent));
+  }
+}
+
+// ---- Rendering the song offline: the same graph as playback, faster than real time
+async function renderedNotes(tracks) {
+  const specs = [];
+  for (const t of tracks) for (const c of t.clips) for (const n of c.notes) if (n.s < c.len * BPB) specs.push({ t, c, n, spec: specFor(t, n) });
+  const items = await Promise.all(specs.map((x) => new Promise((done) => engine.request(x.spec, -2e9, (item) => done(item)))));
+  return specs.map((x, i) => ({ ...x, item: items[i] }));
+}
+const roomIR = (t) => new Promise((done) => {
+  const S = song.stage, r = S.room, m = S.mic;
+  engine.room({ lx: r.w, ly: r.d, lz: r.h, alpha: r.alpha, sx: t.pos.x, sy: t.pos.y, sz: SRC_Z, mx: m.x, my: m.y, mz: MIC_Z, facing: m.facing,
+    kind: m.kind, seed: t.id, inst: engine.byId[t.inst].index, yaw: t.facing ?? 0 }, (d) => done(d));
+});
+// tracks: which to include (mute and solo as in playback, or one track for a stem); master: with the compressor
+async function renderOffline(tracks, withCompressor) {
+  const rate = 48000, spbs = 60 / song.tempo;
+  const notes = await renderedNotes(tracks);
+  const irs = new Map();
+  if (song.stage.on) for (const t of tracks) irs.set(t.id, await roomIR(t));
+  let end = 0;
+  for (const x of notes) if (x.item) end = Math.max(end, (x.c.bar * BPB + x.n.s) * spbs + x.item.L.length / rate);
+  const tail = song.stage.on ? Math.max(0, ...[...irs.values()].map((d) => (d && d.L ? d.L.length / rate : 0))) : 0;
+  const length = Math.max(1, Math.ceil((end + tail + 0.25) * rate));
+  const oc = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: rate });
+  const masterG = oc.createGain(); masterG.gain.value = dbToGain(song.masterVol ?? 0);
+  if (withCompressor) {
+    const comp = oc.createDynamicsCompressor();
+    comp.threshold.value = -8; comp.knee.value = 6; comp.ratio.value = 10; comp.attack.value = 0.003; comp.release.value = 0.25;
+    masterG.connect(comp); comp.connect(oc.destination);
+  } else masterG.connect(oc.destination);
+  const buf = (L, R) => { const b = new AudioBuffer({ numberOfChannels: 2, length: L.length, sampleRate: rate }); b.copyToChannel(L, 0); b.copyToChannel(R, 1); return b; };
+  const inputs = new Map();
+  for (const t of tracks) {
+    const g = oc.createGain(); g.gain.value = dbToGain(t.vol);
+    const ir = irs.get(t.id);
+    if (song.stage.on && ir && ir.L) {
+      const mono = oc.createGain(); mono.channelCount = 1; mono.channelCountMode = 'explicit'; mono.channelInterpretation = 'speakers';
+      const conv = oc.createConvolver(); conv.normalize = false; conv.buffer = buf(ir.L, ir.R);
+      const stage = oc.createGain(); stage.gain.value = dbToGain(song.stage.mic.gain);
+      g.connect(mono); mono.connect(conv); conv.connect(stage); stage.connect(masterG);
+    } else {
+      const pan = oc.createStereoPanner(); pan.pan.value = t.pan;
+      g.connect(pan); pan.connect(masterG);
+    }
+    inputs.set(t.id, g);
+  }
+  let missing = 0;
+  for (const x of notes) {
+    if (!x.item) { missing++; continue; }
+    const src = oc.createBufferSource(); src.buffer = buf(x.item.L, x.item.R);
+    src.connect(inputs.get(x.t.id)); src.start((x.c.bar * BPB + x.n.s) * spbs);
+  }
+  const out = await oc.startRendering();
+  return { out, missing };
+}
+// 24-bit PCM WAV
+function wavBytes(buffer) {
+  const n = buffer.length, ch = buffer.numberOfChannels, rate = buffer.sampleRate, bytes = 44 + n * ch * 3;
+  const b = new Uint8Array(bytes), v = new DataView(b.buffer);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); };
+  str(0, 'RIFF'); v.setUint32(4, bytes - 8, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, rate, true);
+  v.setUint32(28, rate * ch * 3, true); v.setUint16(32, ch * 3, true); v.setUint16(34, 24, true);
+  str(36, 'data'); v.setUint32(40, n * ch * 3, true);
+  const data = [...Array(ch)].map((_, c) => buffer.getChannelData(c));
+  let o = 44, peak = 0;
+  for (let i = 0; i < n; i++)
+    for (let c = 0; c < ch; c++) {
+      const x = data[c][i]; peak = Math.max(peak, Math.abs(x));
+      const q = Math.round(Math.max(-1, Math.min(1, x)) * 8388607);
+      b[o++] = q & 0xFF; b[o++] = (q >> 8) & 0xFF; b[o++] = (q >> 16) & 0xFF;
+    }
+  return { bytes: b, peak };
+}
+const audibleTracks = () => { const solo = song.tracks.some((t) => t.solo); return song.tracks.filter((t) => !t.mute && (!solo || t.solo)); };
+const dbfs = (peak) => (peak > 0 ? (20 * Math.log10(peak)).toFixed(1) : '-inf');
+let exporting = false;
+async function exportMix(where) {
+  if (exporting) return; exporting = true;
+  try {
+    where = where || await askSave('wav', safeName(project.name));
+    if (!where) return;
+    status('Exporting the mix: rendering any missing notes, then the room…');
+    const { out, missing } = await renderOffline(audibleTracks(), true);
+    const { bytes, peak } = wavBytes(out);
+    await writeTo(where, bytes, 'audio/wav');
+    status(`Exported ${fileName(where)}: ${(out.length / out.sampleRate).toFixed(1)} s, 48 kHz 24-bit, peak ${dbfs(peak)} dBFS${missing ? `; ${missing} notes could not be rendered` : ''}.`);
+    return { seconds: out.length / out.sampleRate, peak };
+  } catch (err) { status('Export failed: ' + (err && err.message || err)); } finally { exporting = false; }
+}
+// One WAV per track (each alone, through the room, before the master compressor): they add up to the mix
+async function exportStems(base) {
+  if (exporting) return; exporting = true;
+  try {
+    let dir = null, names = null;
+    if (!base) {
+      if (desk) {
+        const path = await window.audphysFileDialog('save', safeName(project.name) + ' stems.wav', 'WAV audio (one per track)', 'wav');
+        if (!path) return;
+        base = path.replace(/( stems)?\.wav$/i, '');
+      } else if (window.showDirectoryPicker) {
+        try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (e) { if (e && e.name === 'AbortError') return; dir = null; }
+      }
+    }
+    const tracks = song.tracks.filter((t) => !t.mute);
+    names = []; let k = 0;
+    // render them all, then write them at one length, so that they line up from the start in any editor
+    const outs = [];
+    for (const t of tracks) { status(`Exporting stems: ${t.name} (${++k}/${tracks.length})…`); outs.push((await renderOffline([t], false)).out); }
+    const length = Math.max(...outs.map((o) => o.length));
+    for (const [i, t] of tracks.entries()) {
+      const o = outs[i], out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate: o.sampleRate });
+      for (let c = 0; c < 2; c++) out.copyToChannel(o.getChannelData(c), c);
+      const { bytes } = wavBytes(out);
+      const name = `${safeName(project.name)} - ${safeName(t.name)}.wav`;
+      if (base) await writeDesk(`${base} - ${safeName(t.name)}.wav`, bytes);
+      else if (dir) { const h = await dir.getFileHandle(name, { create: true }); const w = await h.createWritable(); await w.write(bytes); await w.close(); }
+      else download(name, bytes, 'audio/wav');
+      names.push(name);
+    }
+    status(`Exported ${names.length} stems${base ? ` beside ${base.split(/[\\/]/).pop()}` : ''}: one WAV per track, through the room, before the master compressor.`);
+    return names;
+  } catch (err) { status('Export failed: ' + (err && err.message || err)); } finally { exporting = false; }
+}
+
+// ---- MIDI: one track per song track, with the pitch lines as pitch bend (range +-12 semitones) and the
+// dynamics lines as expression (CC 11). General MIDI programs stand in for the physical instruments.
+const GM = { piano: 0, guitar: 24, marimba: 12, glock: 9, timpani: 47, clarinet: 71, violin: 40, viola: 41, cello: 42 };
+function midiBytes() {
+  const PPQ = 480, out = [];
+  const vlq = (n) => { const b = [n & 0x7F]; while ((n >>= 7)) b.unshift((n & 0x7F) | 0x80); return b; };
+  const chunk = (id, body) => [...id].map((c) => c.charCodeAt(0)).concat([body.length >>> 24, (body.length >> 16) & 255, (body.length >> 8) & 255, body.length & 255], body);
+  const text = (s) => [...new TextEncoder().encode(s)];
+  const track = (events) => {  // events: {tick, order, bytes}
+    events.sort((a, b) => a.tick - b.tick || a.order - b.order);
+    const body = []; let last = 0;
+    for (const e of events) { body.push(...vlq(e.tick - last), ...e.bytes); last = e.tick; }
+    body.push(0, 0xFF, 0x2F, 0);
+    return chunk('MTrk', body);
+  };
+  const usPerQ = Math.round(60e6 / song.tempo);
+  const conductor = track([
+    { tick: 0, order: 0, bytes: [0xFF, 0x03, ...vlq(text(project.name).length), ...text(project.name)] },
+    { tick: 0, order: 1, bytes: [0xFF, 0x51, 3, (usPerQ >> 16) & 255, (usPerQ >> 8) & 255, usPerQ & 255] },
+    { tick: 0, order: 2, bytes: [0xFF, 0x58, 4, 4, 2, 24, 8] }]);
+  const tracks = [];
+  song.tracks.forEach((t, i) => {
+    const ch = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][i % 15];
+    const ev = [], at = (beat) => Math.max(0, Math.round(beat * PPQ));
+    const name = text(t.name);
+    ev.push({ tick: 0, order: 0, bytes: [0xFF, 0x03, ...vlq(name.length), ...name] });
+    ev.push({ tick: 0, order: 1, bytes: [0xC0 | ch, GM[t.inst] ?? 0] });
+    // pitch-bend range: RPN 0 = 12 semitones
+    for (const [cc, v] of [[101, 0], [100, 0], [6, 12], [38, 0], [101, 127], [100, 127]]) ev.push({ tick: 0, order: 2, bytes: [0xB0 | ch, cc, v] });
+    const bend = (cents) => { const v = Math.max(0, Math.min(16383, Math.round(8192 + (cents / 1200) * 8191))); return [0xE0 | ch, v & 0x7F, v >> 7]; };
+    const expressive = engine.byId[t.inst] && engine.byId[t.inst].expressive;
+    for (const c of t.clips) for (const n of c.notes) {
+      if (n.s >= c.len * BPB) continue;
+      const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = Math.max(0, Math.min(127, n.p));
+      const vel = Math.max(1, Math.min(127, Math.round(n.v * 127)));
+      const x = expressive && n.x;
+      if (x && x.p && x.p.length) {
+        for (const [b, cents] of x.p) if (b <= d) ev.push({ tick: at(b0 + b), order: 3, bytes: bend(cents) });
+        ev.push({ tick: at(b0 + d), order: 5, bytes: bend(0) });
+      }
+      if (x && x.d && x.d.length) {
+        for (const [b, v] of x.d) if (b <= d) ev.push({ tick: at(b0 + b), order: 3, bytes: [0xB0 | ch, 11, Math.max(0, Math.min(127, Math.round(v * 127)))] });
+        ev.push({ tick: at(b0 + d), order: 5, bytes: [0xB0 | ch, 11, 127] });
+      }
+      ev.push({ tick: at(b0), order: 4, bytes: [0x90 | ch, p, vel] });
+      ev.push({ tick: at(b0 + d), order: 2, bytes: [0x80 | ch, p, 0] });  // a note ends before the next one at the same tick starts
+    }
+    tracks.push(track(ev));
+  });
+  const n = tracks.length + 1;
+  const header = chunk('MThd', [0, 1, n >> 8, n & 255, PPQ >> 8, PPQ & 255]);
+  return new Uint8Array([...header, ...conductor, ...tracks.flat()]);
+}
+async function exportMidi(where) {
+  try {
+    where = where || await askSave('midi', safeName(project.name));
+    if (!where) return;
+    const bytes = midiBytes();
+    await writeTo(where, bytes, 'audio/midi');
+    status(`Exported ${fileName(where)}: ${song.tracks.length} tracks; pitch lines as pitch bend (range ±12 semitones), dynamics lines as expression (CC 11).`);
+    return bytes.length;
+  } catch (err) { status('Export failed: ' + (err && err.message || err)); }
+}
+
+// ---- The File menu
+function fileMenu() {
+  const m = $('#file-menu');
+  m.innerHTML = '';
+  const item = (label, keys, fn, disabled) => {
+    const b = el('button', 'fm-item', label);
+    if (keys) b.append(el('kbd', null, keys));
+    b.disabled = !!disabled;
+    b.onclick = () => { closeMenu(); fn(); };
+    m.append(b);
+  };
+  const sep = (label) => m.append(el('div', 'fm-sep', label || ''));
+  item('New project', 'Ctrl+N', newProject);
+  item('Open…', 'Ctrl+O', openProject);
+  item('Open the demo', '', openDemo);
+  sep();
+  item('Save', 'Ctrl+S', () => saveProject(false));
+  item('Save as…', 'Ctrl+Shift+S', () => saveProject(true));
+  sep('Recent');
+  if (!recent.length) m.append(el('div', 'fm-none', 'No recent projects'));
+  for (const r of recent) item(r.name, r.path ? r.path.replace(/^.*[\\/]([^\\/]+[\\/][^\\/]+)$/, '…/$1') : new Date(r.at).toLocaleDateString(), () => openRecent(r));
+  sep('Export');
+  item('Mix (WAV)…', 'Ctrl+E', () => exportMix());
+  item('Stems, one WAV per track…', '', () => exportStems());
+  item('Notes (MIDI)…', '', () => exportMidi());
+}
+function closeMenu() { $('#file-menu').hidden = true; $('#btn-file').classList.remove('on'); }
+$('#btn-file').onclick = (e) => {
+  e.stopPropagation();
+  const m = $('#file-menu');
+  if (!m.hidden) return closeMenu();
+  fileMenu(); m.hidden = false; $('#btn-file').classList.add('on');
+};
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#file-menu') && !e.target.closest('#btn-file')) closeMenu(); });
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
+  else if (k === 'o') { e.preventDefault(); openProject(); }
+  else if (k === 'n') { e.preventDefault(); newProject(); }
+  else if (k === 'e') { e.preventDefault(); exportMix(); }
+}, true);
+window.addEventListener('beforeunload', (e) => { if (project.dirty && !desk) { e.preventDefault(); e.returnValue = ''; } });
+
 async function boot() {
   await store.load();
   loadCustoms();
+  loadRecent();
+  try { const p = JSON.parse(store.get(PROJECT_KEY) || 'null'); if (p && p.name) project = { name: p.name, path: p.path || null, handle: null, dirty: !!p.dirty }; else project.name = 'String quartet demo'; } catch (e) { /* none */ }
+  showProject();
   song = demoSong();
   try {
     const saved = JSON.parse(store.get(SONG_KEY) || 'null');
@@ -1930,12 +2349,17 @@ async function boot() {
   selTrack = 0; selClip = song.tracks[0].clips[0] ? song.tracks[0].clips[0].id : null; selInst = song.tracks[0].inst;
   renderBrowser(); renderArrange(); renderDock(); renderMixer();
   setMainView('stage');
-  const reset = el('button', 'sbtn', 'Reload demo'); reset.title = 'Discard edits and reload the demo song';
-  reset.onclick = () => { if (playing) pause(); store.remove(SONG_KEY); song = demoSong(); for (const t of song.tracks) t.params = defaults(t.inst); buses.clear(); if (ctx) { for (const t of song.tracks) bus(t); applyMix(); } posBeat = 0; selTrack = 0; selClip = song.tracks[0].clips[0].id; stageSel = null; $('#room-on').checked = song.stage.on; renderAll(); prefetch(); $('#tempo').value = song.tempo; };
-  document.querySelector('.arr-toolbar .spacer').before(reset);
   status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} ${engine.native ? 'native ' : ''}engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
   prefetch();
 }
 boot();
-window.audphysStudio = { engine, get song() { return song; }, get rooms() { return [...buses.values()].map((b) => b.active); }, get missed() { return missed; }, get position() { return drawPlayhead(); } };
+window.audphysStudio = { engine, get song() { return song; }, get rooms() { return [...buses.values()].map((b) => b.active); }, get missed() { return missed; }, get position() { return drawPlayhead(); },
+  get project() { return { ...project, handle: undefined }; }, get recent() { return recent; },
+  // for the desktop program's self-test: the file operations with a path instead of a dialog
+  files: {
+    saveTo: async (path) => { project.path = path; project.name = path.split(/[\\/]/).pop().replace(/\.audphys$/i, ''); return saveProject(false); },
+    openFrom: async (path) => openText(await window.audphysFileRead(path), 'test', { path }),
+    mixTo: (path) => exportMix({ path }), stemsTo: (base) => exportStems(base), midiTo: (path) => exportMidi({ path }),
+    midiBytes: () => midiBytes(), wav: (tracks) => renderOffline(tracks || audibleTracks(), true),
+  } };
 }

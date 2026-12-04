@@ -3,6 +3,7 @@
 #include "audphys/fourier.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <cstdio>
 #include <vector>
 
@@ -66,9 +67,9 @@ double image_theory_t60(const Shoebox& r, double c = 343.0) {
 	auto E = [&](double t) {
 		double s = 0, w = 0;
 		for (int i = 0; i < nt; ++i) {
-			const double th = M_PI * (i + 0.5) / nt;
+			const double th = std::numbers::pi * (i + 0.5) / nt;
 			for (int j = 0; j < np; ++j) {
-				const double ph = 2 * M_PI * (j + 0.5) / np;
+				const double ph = 2 * std::numbers::pi * (j + 0.5) / np;
 				const double ux = std::sin(th) * std::cos(ph), uy = std::sin(th) * std::sin(ph), uz = std::cos(th);
 				const double n = c * t * (std::abs(ux) / r.lx + std::abs(uy) / r.ly + std::abs(uz) / r.lz);
 				s += std::sin(th) * std::pow(1 - r.absorption[0], n);
@@ -154,8 +155,8 @@ TEST(room_directivity_follows_facing_and_mirrors) {
 	// compared with an omni source at the same spot (same pulse shape), facing the mic, side-on, away
 	const double ref = size(impulse_response(anechoic, s, omni, RATE, 0.1, 0.1));
 	CHECK_NEAR(size(impulse_response(anechoic, Pose{ s, 0.0 }, card, omni, RATE, 0.1, 0.1)) / ref, 1.0, 1e-6);
-	CHECK_NEAR(size(impulse_response(anechoic, Pose{ s, M_PI / 2 }, card, omni, RATE, 0.1, 0.1)) / ref, 0.5, 1e-6);
-	CHECK_ABS(size(impulse_response(anechoic, Pose{ s, M_PI }, card, omni, RATE, 0.1, 0.1)) / ref, 0.0, 1e-6);
+	CHECK_NEAR(size(impulse_response(anechoic, Pose{ s, std::numbers::pi / 2 }, card, omni, RATE, 0.1, 0.1)) / ref, 0.5, 1e-6);
+	CHECK_ABS(size(impulse_response(anechoic, Pose{ s, std::numbers::pi }, card, omni, RATE, 0.1, 0.1)) / ref, 0.0, 1e-6);
 	// Facing the wall, away from the mic: no direct sound, but the wall's mirror image faces the mic, so
 	// the reflection is as strong as an omni source's
 	const Shoebox wall{ 10, 8, 4, { 0.36, 1, 1, 1, 1, 1 } };
@@ -164,7 +165,7 @@ TEST(room_directivity_follows_facing_and_mirrors) {
 		double e = 0; for (std::size_t i = c - 12; i <= c + 12; ++i) e += double(ir.channels[0][i]) * ir.channels[0][i];
 		return std::sqrt(e);
 	};
-	const auto ir = impulse_response(wall, Pose{ s, M_PI }, card, omni, RATE, 0.1, 0.1);
+	const auto ir = impulse_response(wall, Pose{ s, std::numbers::pi }, card, omni, RATE, 0.1, 0.1);
 	const auto om = impulse_response(wall, s, omni, RATE, 0.1, 0.1);
 	CHECK_ABS(size_near(ir, 4.0) / size_near(om, 4.0), 0.0, 3e-3);  // what is left is the 20 Hz high-pass's ringing
 	CHECK_NEAR(size_near(ir, 8.0) / size_near(om, 8.0), 1.0, 3e-3);

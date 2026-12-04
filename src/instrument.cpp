@@ -193,7 +193,7 @@ void Instrument::pluck(Site s, double height) { banks.at(s.part).pluck(s.point, 
 void Instrument::strike(Site s, double impulse) { banks.at(s.part).apply_impulse(s.point, impulse); }
 
 std::size_t Instrument::add_pickup(Site s, Measure what, double gain, std::size_t channel) {
-	banks.at(s.part);  // validates
+	if (s.part >= banks.size()) throw std::out_of_range("Instrument::add_pickup: no such part");
 	pickups.push_back({ s, what, gain, channel });
 	if (out.size() <= channel) out.resize(channel + 1, 0.0);
 	return pickups.size() - 1;

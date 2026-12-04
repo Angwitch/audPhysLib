@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <numbers>
 #include <cstdio>
 #include <string>
 
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
 			const double f0 = 440.0 * std::pow(2.0, (n - 69) / 12.0), f1 = f0 * std::pow(2.0, 1.0 / 12.0);
 			daw::Expression slide, vib, swell;
 			slide.pitch = { { 0.6, 0.0 }, { 0.8, 100.0 } };
-			for (int k = 0; k <= 200; ++k) { const double t = 0.4 + 0.01 * k; vib.pitch.push_back({ t, 20.0 * std::sin(2 * M_PI * 5.5 * (t - 0.4)) }); }
+			for (int k = 0; k <= 200; ++k) { const double t = 0.4 + 0.01 * k; vib.pitch.push_back({ t, 20.0 * std::sin(2 * std::numbers::pi * 5.5 * (t - 0.4)) }); }
 			swell.dynamics = { { 0.0, 0.1 }, { 1.8, 1.0 } };
 			const auto a = daw::render(int(i), n, 0.75, 2.0, nullptr, &slide), b = daw::render(int(i), n, 0.75, 2.0, nullptr, &vib),
 			           c = daw::render(int(i), n, 0.75, 2.0, nullptr, &swell);

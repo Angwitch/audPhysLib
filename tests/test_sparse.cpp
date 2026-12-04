@@ -3,6 +3,7 @@
 #include "audphys/sparse.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <random>
 
 using namespace audphys::linalg;
@@ -93,5 +94,5 @@ TEST(tridiagonal_eigen) {
 	Vector vals;
 	Matrix z;
 	eigen_tridiagonal(Vector(n, 2.0), Vector(n - 1, -1.0), vals, z);
-	for (std::size_t k = 0; k < n; ++k) CHECK_ABS(vals[k], 2.0 - 2.0 * std::cos((k + 1) * M_PI / (n + 1)), 1e-13);
+	for (std::size_t k = 0; k < n; ++k) CHECK_ABS(vals[k], 2.0 - 2.0 * std::cos((k + 1) * std::numbers::pi / (n + 1)), 1e-13);
 }

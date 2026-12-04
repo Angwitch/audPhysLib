@@ -32,9 +32,14 @@ pacman -S mingw-w64-ucrt-x86_64-webview mingw-w64-ucrt-x86_64-webview2-loader
 Then, from the repository root, in PowerShell or the MSYS2 terminal:
 
 ```
-cmake -S . -B build                         # re-run in your existing build folder: it finds webview now
+cmake -S . -B build -G "MinGW Makefiles"
 cmake --build build -j
 ```
+
+`-G "MinGW Makefiles"` matters: without it, a CMake run from PowerShell on a computer with Visual Studio
+picks Visual Studio's compiler, and the desktop studio is not built (MSYS2's webview is for its MinGW
+compiler). A build folder keeps the compiler it was first configured with: to switch, delete it
+(`Remove-Item -Recurse -Force build` in PowerShell, `rm -rf build` in MSYS2) and configure again.
 
 Check that the configure step did not warn "the desktop studio (audphys_studio) will NOT be built", and
 that `build` now holds `audphys_studio.exe`. Then:

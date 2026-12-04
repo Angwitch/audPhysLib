@@ -133,7 +133,13 @@ if(AUDPHYS_BUILD_DESKTOP AND AUDPHYS_BUILD_DAW AND TARGET daw_bridge)
 			target_link_options(audphys_studio PRIVATE -static)
 		endif()
 	else()
-		message(WARNING "audPhys: the desktop studio (audphys_studio) will NOT be built: the webview library was not found. "
-			"Install it (apps/daw/desktop/README.md), then run this configure step again.")
+		if(WIN32 AND NOT MINGW)
+			message(WARNING "audPhys: the desktop studio (audphys_studio) will NOT be built: on Windows it is built with "
+				"MSYS2's MinGW compiler, and this build folder uses ${CMAKE_CXX_COMPILER_ID}. Delete the build folder and "
+				"configure with:  cmake -S . -B build -G \"MinGW Makefiles\"  (apps/daw/desktop/README.md).")
+		else()
+			message(WARNING "audPhys: the desktop studio (audphys_studio) will NOT be built: the webview library was not found. "
+				"Install it (apps/daw/desktop/README.md), then run this configure step again.")
+		endif()
 	endif()
 endif()

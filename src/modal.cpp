@@ -77,23 +77,32 @@ void ModalBank::coefficients() {
 	for (std::size_t n = 0; n < N; ++n) {
 		const double w = mm.omega(n) * scale, a = mm.decay_rate(n), w2 = w * w;
 		const double g2 = w2 - a * a;
-		double C, S;
+		double eC, eS;  // e^(-a h) * C  and  e^(-a h) * S, computed together so neither overflows
 		if (g2 > 0.0) {
-			const double g = std::sqrt(g2);
-			C = std::cos(g * h); S = std::sin(g * h) / g;
+			// Light damping: rings while it decays
+			const double g = std::sqrt(g2), e = std::exp(-a * h);
+			eC = e * std::cos(g * h);
+			eS = e * std::sin(g * h) / g;
 		} else if (g2 < 0.0) {
+			// Heavy damping: two pure decays, a slow one and a fast one
 			const double g = std::sqrt(-g2);
-			C = std::cosh(g * h); S = std::sinh(g * h) / g;
+			const double slow = std::exp(-h * w2 / (a + g));  // e^(-(a-g)h), with a-g = w^2/(a+g)
+			const double fast_ratio = std::expm1(-2.0 * g * h); // e^(-2gh) - 1, accurate when g h is tiny
+			eC = slow * (1.0 + 0.5 * fast_ratio);              // ½(slow + fast)
+			eS = -0.5 * slow * fast_ratio / g;                 // ½(slow - fast) / g
 		} else {
-			C = 1.0; S = h;
+			// Critical damping: the limit g -> 0
+			const double e = std::exp(-a * h);
+			eC = e;
+			eS = e * h;
 		}
-		const double e = std::exp(-a * h), inv_m = 1.0 / mm.modal_mass(n);
-		A11[n] = e * (C + a * S);
-		A12[n] = e * S;
-		A21[n] = -e * w2 * S;
-		A22[n] = e * (C - a * S);
+		const double inv_m = 1.0 / mm.modal_mass(n);
+		A11[n] = eC + a * eS;
+		A12[n] = eS;
+		A21[n] = -w2 * eS;
+		A22[n] = eC - a * eS;
 		B1[n] = (1.0 - A11[n]) / w2 * inv_m;
-		B2[n] = e * S * inv_m;
+		B2[n] = eS * inv_m;
 	}
 }
 
@@ -148,7 +157,7 @@ void ModalBank::pluck(std::size_t i, double hgt) {
 	if (!(compliance > 0.0)) throw std::invalid_argument("ModalBank::pluck: no mode moves at this point");
 	const double F = hgt / compliance;
 	for (std::size_t n = 0; n < q.size(); ++n) {
-		const double w = mm.omega(n);
+		const double w = mm.omega(n) * scale;
 		q[n] += s[n] * F / (mm.modal_mass(n) * w * w);
 	}
 }

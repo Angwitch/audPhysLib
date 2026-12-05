@@ -130,3 +130,19 @@ TEST(modal_bank_frequency_glide_is_adiabatic) {
 	}
 	CHECK(std::abs(up - 200) <= 1);  // 400 Hz for 0.5 s
 }
+
+// Extreme heavy damping (a·h = 1000): the old code made cosh overflow (inf × 0 = NaN).
+// The motion must stay finite and must not grow.
+TEST(modal_bank_extreme_damping_stays_finite) {
+	const double dt = 1.0 / 48000.0, a = 1000.0 / dt;   // a·h = 1000
+	ModalModel m({ 2 * PI * 100.0 }, { a }, { 0.01 }, [](std::size_t, const Point&) { return 1.0; });
+	ModalBank b(m, dt);
+	const auto p = b.add_point({});
+	b.pluck(p, 0.01);
+	for (int k = 0; k < 100; ++k) {
+		b.step();
+		CHECK(std::isfinite(b.displacement(p)));
+		CHECK(std::isfinite(b.velocity(p)));
+		CHECK(std::abs(b.displacement(p)) <= 0.01);
+	}
+}

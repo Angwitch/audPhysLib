@@ -24,27 +24,28 @@
 #include <numbers>
 #include <stdexcept>
 #include "modal.hpp"
+#include "air.hpp"
 
 namespace audphys::oscillators {
 
 class Oscillator {
 public:
 	Oscillator(double m_, double K_, double R_ = 0.0) : m(m_), K(K_), R(R_) {
-		if (!(m > 0.0) || !(K > 0.0) || R < 0.0)
+		if (!(m > 0.0) || !(K > 0.0) || !(R >= 0.0))
 			throw std::invalid_argument("Oscillator: need m > 0, K > 0, R >= 0");
 	}
 
 	// Gas trapped in a cylinder of cross-section S [m^2] and length L [m], closed by a piston of
 	// mass m [kg]: K = gamma Pa S / L. gamma = 1.4 for air, Pa = 101325 Pa at sea level.
-	static Oscillator enclosed_air(double m, double S, double L, double Pa = 101325.0, double gamma = 1.4) {
-		return Oscillator(m, gamma * Pa * S / L);
+	static Oscillator enclosed_air(double m, double S, double L, Air air = {}) {
+		return Oscillator(m, air.get_gamma() * air.get_Pa() * S / L);
 	}
 
 	// Helmholtz resonator: neck of area S [m^2] and effective length L [m] (end corrections
 	// included) on a cavity of volume V [m^3]. The air in the neck is the mass, the cavity the spring:
 	//     m = rho S L,   K = rho c^2 S^2 / V
-	static Oscillator helmholtz(double S, double L, double V, double rho = 1.21, double c = 343.0) {
-		return Oscillator(rho * S * L, rho * c * c * S * S / V);
+	static Oscillator helmholtz(double S, double L, double V, Air air = {}) {
+		return Oscillator(air.get_rho() * S * L, air.get_rho() * air.get_c() * air.get_c() * S * S / V);
 	}
 
 	double get_mass() const { return m; }
@@ -70,7 +71,7 @@ struct Drive {
 	double F = 0.0;  // amplitude [N]
 	double w = 0.0;  // angular frequency [rad/s]
 };
-
+// Reference material only, not used in engine but can produce equivalent results. 
 class WaveMotion {
 public:
 	enum class Regime { Underdamped, Critical, Overdamped };
@@ -84,8 +85,11 @@ public:
 
 	Regime regime() const { return reg; }
 	double damped_frequency() const { return wd; }      // wd [rad/s]; 0 unless underdamped
-	double period() const { return 2.0 * std::numbers::pi / wd; }  // of the free part [s]
-	// Free part written as A e^(-alpha t) cos(wd t + phi); only meaningful when underdamped
+	double period() const {
+		if (reg != Regime::Underdamped) throw std::logic_error("WaveMotion::period: only when underdamped");
+		return 2.0 * std::numbers::pi / wd;
+	}  // of the free part [s]
+	// Free part written as A e^(-alpha t) cos(wd t + phi), only meaningful when underdamped.
 	double get_A() const { return std::abs(Cc); }
 	double get_phi() const { return std::arg(Cc); }
 

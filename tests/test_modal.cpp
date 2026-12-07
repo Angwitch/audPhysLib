@@ -146,3 +146,15 @@ TEST(modal_bank_extreme_damping_stays_finite) {
 		CHECK(std::abs(b.displacement(p)) <= 0.01);
 	}
 }
+TEST(modal_bank_rejects_changes_after_predict) {
+	ModalModel m({ 2 * PI * 200.0 }, { 0.0 }, { 0.01 }, [](std::size_t, const Point&) { return 1.0; });
+	ModalBank b(m, 1.0 / 48000.0);
+	const auto p = b.add_point({});
+	b.predict();
+	CHECK_THROWS(b.apply_force(p, 1.0));
+	CHECK_THROWS(b.apply_impulse(p, 1.0));
+	CHECK_THROWS(b.pluck(p, 0.001));
+	b.commit();
+	b.apply_force(p, 1.0);  // allowed again once the step is committed
+	b.step();
+}

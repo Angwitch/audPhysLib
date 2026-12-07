@@ -12,7 +12,7 @@ WaveMotion::WaveMotion(const Oscillator& o, double x0, double v0, Drive drive_)
 	// Steady part first: its value at t = 0 is subtracted from the initial conditions.
 	if (driven) {
 		const std::complex<double> Z = osc.mechanical_impedance(drive.w);
-		secular = (std::abs(Z) == 0.0);
+		secular = (std::abs(Z) <= 1e-12 * osc.get_mass() * w0);
 		if (secular) {
 			X = std::numeric_limits<double>::infinity();
 			theta = 0.0;

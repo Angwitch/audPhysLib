@@ -100,8 +100,8 @@ void ModalBank::coefficients() {
 		A11[n] = eC + a * eS;
 		A12[n] = eS;
 		A21[n] = -w2 * eS;
-		A22[n] = eC - a * eS;
-		B1[n] = (1.0 - A11[n]) / w2 * inv_m;
+		A22[n] = eC - a * eS; 
+		B1[n] = (1.0 - A11[n]) / w2 * inv_m; // can have cancellation error at low modes
 		B2[n] = eS * inv_m;
 	}
 }
@@ -134,13 +134,15 @@ double ModalBank::energy() const {
 	}
 	return E;
 }
-
+// must be called before predict()
 void ModalBank::apply_force(std::size_t i, double F) {
+	if (predicted) throw std::logic_error("ModalBank::apply_force: call before predict(), or use correct()");
 	const auto& s = phi.at(i);
 	for (std::size_t n = 0; n < f.size(); ++n) f[n] += s[n] * F;
 }
 
 void ModalBank::apply_impulse(std::size_t i, double J) {
+	if (predicted) throw std::logic_error("ModalBank::apply_impulse: call before predict()");
 	const auto& s = phi.at(i);
 	for (std::size_t n = 0; n < v.size(); ++n) v[n] += s[n] * J / mm.modal_mass(n);
 }
@@ -148,6 +150,7 @@ void ModalBank::apply_impulse(std::size_t i, double J) {
 // Static deflection under a point force F at p: q_n = phi_n(p) F / (m_n w_n^2). Its displacement at
 // p is F * sum phi_n(p)^2 / (m_n w_n^2), which fixes F for the requested h.
 void ModalBank::pluck(std::size_t i, double hgt) {
+	if (predicted) throw std::logic_error("ModalBank::pluck: call before predict()");
 	const auto& s = phi.at(i);
 	double compliance = 0.0;
 	for (std::size_t n = 0; n < q.size(); ++n) {

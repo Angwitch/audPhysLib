@@ -61,7 +61,7 @@ TEST(oscillator_steady_state_and_q) {
 TEST(helmholtz_frequency) {
 	// w0 = c sqrt(S / (L V))
 	const double S = 1e-3, L = 0.05, V = 2e-3, c = 343.0;
-	const Oscillator h = Oscillator::helmholtz(S, L, V, 1.21, c);
+	const Oscillator h = Oscillator::helmholtz(S, L, V, audphys::Air(1.21, 1.5e-5, c));
 	CHECK_NEAR(h.natural_frequency(), c * std::sqrt(S / (L * V)), 1e-12);
 }
 
@@ -69,4 +69,22 @@ TEST(oscillator_rejects_bad_input) {
 	CHECK_THROWS(Oscillator(0.0, 1.0));
 	CHECK_THROWS(Oscillator(1.0, -1.0));
 	CHECK_THROWS(Oscillator(1.0, 1.0, -0.5));
+}
+
+// Code review row 7: an undamped oscillator driven at its own frequency, where that frequency is
+// rounded (sqrt(2) here), so the impedance comes out ~1e-16 rather than exactly 0. It must still be
+// treated as resonance: the old exact test gave a steady amplitude near 1e16 that cancelled the free part.
+TEST(oscillator_undamped_resonance_with_rounded_frequency) {
+	const Oscillator o(1.0, 2.0);  // w0 = sqrt(2), not exact in floating point
+	const WaveMotion wm(o, 0.0, 0.1, { 3.0, o.natural_frequency() });
+	CHECK(std::isinf(wm.steady_amplitude()));  // recognised as resonance
+	check_solves_ode(o, 0.0, 0.1, { 3.0, o.natural_frequency() });
+}
+
+// Code review row 10: period() is only defined while the free part rings
+TEST(oscillator_period_only_when_underdamped) {
+	const WaveMotion under(Oscillator(0.5, 200.0, 2.0), 1.0, 0.0);
+	CHECK_NEAR(under.period(), 2.0 * std::numbers::pi / under.damped_frequency(), 1e-12);
+	CHECK_THROWS(WaveMotion(Oscillator(0.5, 200.0, 20.0), 1.0, 0.0).period());  // critical
+	CHECK_THROWS(WaveMotion(Oscillator(0.5, 200.0, 60.0), 1.0, 0.0).period());  // overdamped
 }

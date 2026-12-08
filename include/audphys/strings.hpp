@@ -36,7 +36,9 @@ namespace audphys::strings {
 class Support {
 public:
 	static Support rigid() { return Support(); }
-	Support(double m_, double K_, double R_) : m(m_), K(K_), R(R_), fixed(false) {}
+	Support(double m_, double K_, double R_) : m(m_), K(K_), R(R_), fixed(false) {
+		if (!(m >= 0.0) || !(K >= 0.0) || !(R >= 0.0)) throw std::invalid_argument("Support: need m, K, R >= 0");
+	}
 	bool is_rigid() const { return fixed; }
 	std::complex<double> admittance(double w) const {
 		if (fixed) return { 0.0, 0.0 };
@@ -57,6 +59,8 @@ public:
 		: L(L_), mu(mu_), T(T_), r(r_), E(E_), left(left_), right(right_) {
 		if (!(L > 0.0) || !(mu > 0.0) || !(T > 0.0) || !(r > 0.0))
 			throw std::invalid_argument("String: need L, mu, T, r > 0");
+		if (!(E.real() > 0) || !(E.imag() >= 0)) 
+			throw std::invalid_argument("String: need real(E) > 0 and Im(E) >= 0");
 	}
 	double get_length() const { return L; }
 	double get_mu() const { return mu; }

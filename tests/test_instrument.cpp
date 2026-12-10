@@ -209,3 +209,109 @@ TEST(bowed_string_follows_a_retune) {
 	const double f1 = semitone * str.wavespeed() / (2 * L);
 	CHECK_NEAR(peak_near(y, fs, 2 * PI * f1), 2 * PI * f1, 5e-3);
 }
+
+// ---- Code review, step 7: regression tests for the fixed bugs and risks ----------------------------
+
+// Bug: pluck() used to put only the plucked part into its own static shape. The string's Free end,
+// joined to the body, then started 2 mm away from it and the joint snapped it back within three
+// samples (a click). Now the joined system is plucked as a whole: the joined end starts where the joint
+// holds it and stays there until the pluck's wave arrives (~1.2 ms, 58 samples, here), and the
+// lossless system's energy is constant from the first instant, which also checks that the joints
+// start out carrying the right force.
+TEST(instrument_pluck_of_a_joined_part_starts_in_equilibrium) {
+	using namespace strings;
+	const double L = 0.65, r = 2e-4, mu = 7800.0 * PI * r * r, h = 2e-3;
+	auto sm = modal_model(String(L, mu, 72.0, r, { 2e11, 1.0 }), Air(), 2 * PI * 8000, End::Fixed, End::Free);
+	sm.set_loss_factor(0.0);
+	Instrument inst(48000.0);
+	const auto str = inst.add_part(sm);
+	const auto body = inst.add_part(oscillators::modal_model(oscillators::Oscillator(0.1, 4e5)));
+	const Site end = inst.at(str, { L });
+	inst.connect(end, inst.at(body, {}));
+	inst.pluck(inst.at(str, { 0.5 * L }), h);
+	const double y0 = inst.part(str).displacement(end.point), E0 = inst.energy();
+	CHECK(std::abs(y0) < 0.05 * h);  // was 2.0 mm = h: the end lifted with the pluck
+	double moved = 0.0;
+	for (int k = 0; k < 20; ++k) {
+		inst.step();
+		moved = std::max(moved, std::abs(inst.part(str).displacement(end.point) - y0));
+	}
+	CHECK(moved < 1e-3 * h);  // measured 0.015% of h; was 144% (the snap)
+	double lo = E0, hi = E0;
+	for (int k = 0; k < 48000; ++k) {
+		inst.step();
+		lo = std::min(lo, inst.energy());
+		hi = std::max(hi, inst.energy());
+	}
+	CHECK_ABS((hi - lo) / E0, 0.0, 1e-9);  // measured ~5e-12; was 75 (the snap's work)
+}
+
+// A part with no joints is plucked exactly as before: to the requested height in its kept modes
+TEST(instrument_pluck_of_a_free_part_is_unchanged) {
+	Instrument inst(48000.0);
+	const auto p = inst.add_part(strings::modal_model(strings::String(0.65, 1e-3, 100.0, 2e-4, { 2e11, 2e8 }), strings::Air(), 2 * PI * 8000));
+	const Site s = inst.at(p, { 0.2 });
+	inst.pluck(s, 1e-3);
+	CHECK_NEAR(inst.part(p).displacement(s.point), 1e-3, 1e-12);
+}
+
+// Risk: a retune of a joined part rebuilds the joint solver, and the rebuild used to zero the joint
+// forces F_k that the trapezoidal step averages with. A lossless pair retuned by a trillionth every 32
+// samples (no physical change at all) lost 45% of its energy in a second.
+TEST(instrument_retune_of_a_joined_part_keeps_its_energy) {
+	Instrument inst(48000.0);
+	const auto a = inst.add_part(oscillators::modal_model(oscillators::Oscillator(0.01, 4e4)));
+	const auto b = inst.add_part(oscillators::modal_model(oscillators::Oscillator(0.02, 9e4)));
+	inst.connect(inst.at(a, {}), inst.at(b, {}), 5e4, 0.0);
+	inst.strike(inst.at(a, {}), 1e-3);
+	inst.step();
+	const double E0 = inst.energy();
+	for (int k = 1; k < 48000; ++k) {
+		if (k % 32 == 0) inst.retune(a, (k / 32) % 2 ? 1.0 + 1e-12 : 1.0);
+		inst.step();
+	}
+	CHECK_NEAR(inst.energy(), E0, 1e-9);
+}
+
+// Bug: microphones heard each mode at the frequency it was built with, even after a retune. A part
+// retuned by 2 must now sound at the microphone exactly like the same part built at twice the
+// frequency (same states, same radiator, same microphone). The retune happens after the microphones
+// are built, so this exercises the refresh in retune(), not just the first build.
+TEST(instrument_microphone_follows_a_retune) {
+	auto run = [](double K, bool retune_to_2) {
+		Instrument inst(48000.0);
+		const auto p = inst.add_part(oscillators::modal_model(oscillators::Oscillator(0.01, K, 0.2)));
+		inst.set_radiator(p, std::make_shared<acoustics::PointSource>(
+			1, [](std::size_t, double) { return acoustics::Complex(1e-4, 0.0); }, Point{ 0, 0, 0 }));
+		acoustics::Microphone mic;
+		mic.position = { 1.0, 0.0, 0.0 };
+		mic.self_noise_dba = -200.0;
+		inst.add_microphone(mic);
+		inst.step();                       // builds the microphones, at the part's built pitch
+		if (retune_to_2) inst.retune(p, 2.0);
+		inst.strike(inst.at(p, {}), 1e-4);
+		return inst.render(2000)[0];
+	};
+	const auto retuned = run(4e4, true), built = run(4.0 * 4e4, false);  // K x 4 = frequency x 2
+	double peak = 0.0, diff = 0.0;
+	for (std::size_t k = 0; k < built.size(); ++k) {
+		peak = std::max(peak, double(std::abs(built[k])));
+		diff = std::max(diff, double(std::abs(retuned[k] - built[k])));
+	}
+	CHECK(peak > 0.0);
+	CHECK(diff <= 1e-6 * peak);  // float output: equal to its precision
+}
+
+// Risk: connect() stored Sites unchecked and step() indexed parts without bounds checks (undefined
+// behaviour). Every entry that takes a Site now refuses one that names no part or point.
+TEST(instrument_rejects_unknown_sites) {
+	Instrument inst(48000.0);
+	const auto p = inst.add_part(oscillators::modal_model(oscillators::Oscillator(0.01, 4e4)));
+	const Site good = inst.at(p, {});
+	CHECK_THROWS(inst.connect(good, Site{ 5, 0 }));            // no part 5
+	CHECK_THROWS(inst.connect(good, Site{ p, 7 }, 1e3, 0.0));  // part p has no point 7
+	CHECK_THROWS(inst.add_pickup(Site{ p, 7 }));
+	CHECK_THROWS(inst.pluck(Site{ 5, 0 }, 1e-3));
+	CHECK_THROWS(inst.strike(Site{ p, 7 }, 1e-3));
+	CHECK_THROWS(inst.add<Mallet>(Site{ 5, 0 }, 0.0, 1e-3, 1e-3));
+}

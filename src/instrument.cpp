@@ -5,6 +5,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include "audphys/tools.hpp"
 
 namespace audphys {
@@ -156,12 +157,28 @@ Site Instrument::at(std::size_t part, const Point& p) {
 	return { part, b.add_point(p) };
 }
 
+// Fix (code review, step 7): Sites used to be stored unchecked, and step() / build_joint_solver()
+// index banks[...] without bounds checks, so a wrong part number was undefined behaviour (garbage or
+// a crash, far from the mistake). Every public entry that takes a Site now checks it here, where the
+// mistake is made.
+void Instrument::check_site(const Site& s, const char* who) const {
+	if (s.part >= banks.size())
+		throw std::out_of_range(std::string(who) + ": no part " + std::to_string(s.part));
+	if (s.point >= banks[s.part].points())
+		throw std::out_of_range(std::string(who) + ": part " + std::to_string(s.part) + " has no point "
+		                        + std::to_string(s.point) + " (register points with at())");
+}
+
 void Instrument::connect(Site a, Site b) {
+	check_site(a, "Instrument::connect");
+	check_site(b, "Instrument::connect");
 	joints.push_back({ a, b, 0.0, 0.0, true });
 	joints_dirty = true;
 }
 
 void Instrument::connect(Site a, Site b, double stiffness, double damping) {
+	check_site(a, "Instrument::connect");
+	check_site(b, "Instrument::connect");
 	if (!(stiffness >= 0.0) || !(damping >= 0.0))
 		throw std::invalid_argument("Instrument::connect: stiffness and damping must be >= 0");
 	joints.push_back({ a, b, stiffness, damping, false });
@@ -170,7 +187,8 @@ void Instrument::connect(Site a, Site b, double stiffness, double damping) {
 
 void Instrument::attach(std::unique_ptr<Exciter> e) {
 	const Site s = e->site();
-	const ModalBank& b = banks.at(s.part);
+	check_site(s, "Instrument::add (exciter)");
+	const ModalBank& b = banks[s.part];
 	const double gy = b.gain_y(s.point, s.point) + b.residual_compliance(s.point, s.point), gv = b.gain_v(s.point, s.point);
 	active.push_back({ std::move(e), gy, gv });
 }
@@ -187,13 +205,110 @@ void Instrument::retune(std::size_t part, double scale) {
 	}
 	for (const auto& j : joints)
 		if (j.a.part == part || j.b.part == part) { joints_dirty = true; break; }
+	// Fix (code review, step 7): microphone gains were computed once, at the pitch the part was built
+	// with, and never refreshed, so after a retune each mode was heard as if at its old frequency.
+	// Recomputing every gain on every retune is costly (the radiator's field per mode), so it is done
+	// once the pitch has moved by more than mic_retune_tolerance since the last computation; step()
+	// always uses the exact current frequency for the quarter-period term.
+	if (!mics_dirty)
+		for (auto& m : mics)
+			for (auto& hr : m.hears)
+				if (hr.part == part && std::abs(scale / hr.scale - 1.0) > mic_retune_tolerance) hearing_gains(m, hr);
 }
 
-void Instrument::pluck(Site s, double height) { banks.at(s.part).pluck(s.point, height); }
-void Instrument::strike(Site s, double impulse) { banks.at(s.part).apply_impulse(s.point, impulse); }
+// Fix (code review, step 7): pluck used to put the plucked part alone into its own static shape. A
+// joined end is usually a Free end, and a Free end lifts with the pluck: in the header's example the
+// string's joined end started 2 mm away from the body, and the rigid joint then snapped it back within
+// three samples, a click into the body on every note. Now a part with joints is plucked as part of the
+// joined system (pluck_joined); a part with none keeps the exact old behaviour.
+void Instrument::pluck(Site s, double height) {
+	check_site(s, "Instrument::pluck");
+	for (const auto& j : joints)
+		if (j.a.part == s.part || j.b.part == s.part) { pluck_joined(s, height); return; }
+	banks[s.part].pluck(s.point, height);
+}
+
+void Instrument::strike(Site s, double impulse) {
+	check_site(s, "Instrument::strike");
+	banks[s.part].apply_impulse(s.point, impulse);
+}
+
+// Whole static compliance between two sites [m/N]: kept modes plus the left-out modes' residual
+// flexibility (zero across parts: parts only feel each other through joints)
+double Instrument::compliance(const Site& i, const Site& j) const {
+	if (i.part != j.part) return 0.0;
+	const ModalBank& b = banks[i.part];
+	return b.modal_compliance(i.point, j.point) + b.residual_compliance(i.point, j.point);
+}
+
+// The joined system's static shape under a point force at s, solved for the force that lifts s by
+// `height`. Unknowns: the pluck force P and one force f_c per joint (on b: +f_c, on a: -f_c, as in
+// step()). A site's displacement is linear in them through the static compliances. Equations:
+//     y(s) = height
+//     rigid joint c:           y(a_c) - y(b_c) = 0
+//     spring joint c:          f_c - K_c (y(a_c) - y(b_c)) = 0       (static: the damper carries nothing)
+// Then each force's static deflection is added to its part (ModalBank::apply_static_force), and the
+// pluck force is released at once, as in ModalBank::pluck.
+//
+// Releasing it also releases the left-out modes' share of its deflection (they answer a force at once),
+// so the joint forces at the first instant are not quite the held f_c. joint_force (F_k, which the
+// trapezoidal step averages with) is therefore set from the joints' own instantaneous law, the one
+// step() maintains: P F = K Delta_m + R Delta_m' (K = -1, R = 0 on rigid rows), with Delta_m the kept
+// modes' stretch as it now stands. Where P is singular (a rigid joint between parts with no residual
+// flexibility, whose row does not use F_k at all) the held forces are added instead.
+void Instrument::pluck_joined(Site s, double height) {
+	if (joints_dirty) {
+		build_joint_solver();
+		if (joint_force.size() != joints.size()) joint_force.assign(joints.size(), 0.0);
+	}
+	const std::size_t n = joints.size();
+	// y(u) per unit of unknown k (k = 0: pluck force; k = c + 1: joint c's force)
+	auto y_per = [&](const Site& u, std::size_t k) {
+		if (k == 0) return compliance(u, s);
+		const Joint& j = joints[k - 1];
+		return compliance(u, j.b) - compliance(u, j.a);
+	};
+	linalg::Matrix M(n + 1, n + 1);
+	linalg::Vector rhs(n + 1, 0.0);
+	for (std::size_t k = 0; k <= n; ++k) M(0, k) = y_per(s, k);
+	rhs[0] = height;
+	for (std::size_t c = 0; c < n; ++c) {
+		const Joint& j = joints[c];
+		for (std::size_t k = 0; k <= n; ++k) {
+			const double stretch = y_per(j.a, k) - y_per(j.b, k);
+			M(c + 1, k) = j.rigid ? stretch : (k == c + 1 ? 1.0 : 0.0) - j.K * stretch;
+		}
+	}
+	linalg::Vector x;
+	try {
+		x = linalg::solve(M, rhs);
+	} catch (const std::runtime_error&) {
+		throw std::invalid_argument("Instrument::pluck: the joined system cannot be lifted at this point "
+		                            "(nothing there moves under a force, or the joints hold it rigidly)");
+	}
+	banks[s.part].apply_static_force(s.point, x[0]);
+	for (std::size_t c = 0; c < n; ++c) {
+		const Joint& j = joints[c];
+		banks[j.a.part].apply_static_force(j.a.point, -x[c + 1]);
+		banks[j.b.part].apply_static_force(j.b.point, x[c + 1]);
+	}
+	linalg::Vector law(n, 0.0);
+	for (std::size_t c = 0; c < n; ++c) {
+		const Joint& j = joints[c];
+		const ModalBank &A = banks[j.a.part], &B = banks[j.b.part];
+		const double dy = A.displacement(j.a.point) - B.displacement(j.b.point);
+		const double dv = A.velocity(j.a.point) - B.velocity(j.b.point);
+		law[c] = j.rigid ? -dy : j.K * dy + j.R * dv;
+	}
+	try {
+		joint_force = linalg::solve(joint_P, law);
+	} catch (const std::runtime_error&) {
+		for (std::size_t c = 0; c < n; ++c) joint_force[c] += x[c + 1];
+	}
+}
 
 std::size_t Instrument::add_pickup(Site s, Measure what, double gain, std::size_t channel) {
-	if (s.part >= banks.size()) throw std::out_of_range("Instrument::add_pickup: no such part");
+	check_site(s, "Instrument::add_pickup");
 	pickups.push_back({ s, what, gain, channel });
 	if (out.size() <= channel) out.resize(channel + 1, 0.0);
 	return pickups.size() - 1;
@@ -224,21 +339,33 @@ void Instrument::build_microphones() {
 			const Point o = r.reference(), x = m.spec.position;
 			const double R0 = std::sqrt((x.x - o.x) * (x.x - o.x) + (x.y - o.y) * (x.y - o.y) + (x.z - o.z) * (x.z - o.z));
 			const std::size_t D = std::size_t(std::llround(R0 / m.air.get_c() * fs));
-			Hearing hr{ p, {}, {}, std::vector<double>(D + 1, 0.0), 0 };
-			const ModalModel& mm = banks[p].model();
-			for (std::size_t n = 0; n < mm.count(); ++n) {
-				const double w = mm.omega(n);
-				acoustics::Complex pr;
-				std::array<acoustics::Complex, 3> grad;
-				r.field(n, w, x, pr, grad);
-				const acoustics::Complex G = acoustics::microphone_gain(m.spec, w, m.air, pr, grad)
-				                           * std::polar(1.0, w * double(D) / fs);
-				hr.gr.push_back(G.real());
-				hr.gi.push_back(G.imag());
-			}
+			Hearing hr{ p, {}, {}, std::vector<double>(D + 1, 0.0), 0, 1.0 };
+			hearing_gains(m, hr);
 			m.hears.push_back(std::move(hr));
 		}
 	}
+}
+
+// Each mode's complex gain from modal velocity to microphone signal, at the frequency the mode rings
+// at NOW (as built x the part's frequency scale). The bulk delay D (the delay line's length minus one)
+// depends only on geometry, so a retune leaves the delay line and its contents alone.
+void Instrument::hearing_gains(const Mic& m, Hearing& hr) const {
+	const ModalBank& b = banks[hr.part];
+	const ModalModel& mm = b.model();
+	const auto& r = *radiators[hr.part];
+	const double s = b.frequency_scale(), D = double(hr.line.size() - 1);
+	hr.gr.assign(mm.count(), 0.0);
+	hr.gi.assign(mm.count(), 0.0);
+	for (std::size_t n = 0; n < mm.count(); ++n) {
+		const double w = mm.omega(n) * s;
+		acoustics::Complex pr;
+		std::array<acoustics::Complex, 3> grad;
+		r.field(n, w, m.spec.position, pr, grad);
+		const acoustics::Complex G = acoustics::microphone_gain(m.spec, w, m.air, pr, grad) * std::polar(1.0, w * D / fs);
+		hr.gr[n] = G.real();
+		hr.gi[n] = G.imag();
+	}
+	hr.scale = s;
 }
 
 double Instrument::gain(const Site& i, const Site& j, bool velocity) const {
@@ -305,7 +432,15 @@ void Instrument::step() {
 	}
 
 	if (!joints.empty()) {
-		if (joints_dirty) { build_joint_solver(); joint_force.assign(joints.size(), 0.0); }
+		// Fix (code review, step 7): joint_force is F_k, the force the joints carry at the start of the
+		// step: real state, which the trapezoidal step averages with the new force. It used to be zeroed
+		// on EVERY rebuild, and a retune of a joined part forces a rebuild, so each retune made the joints
+		// do spurious work (a lossless pair retuned by 1e-12 every 32 samples lost 45% of its energy in
+		// 1 s). The matrices are rebuilt as before; the forces are reset only when joints were added.
+		if (joints_dirty) {
+			build_joint_solver();
+			if (joint_force.size() != joints.size()) joint_force.assign(joints.size(), 0.0);
+		}
 		const std::size_t n = joints.size();
 		linalg::Vector rhs = joint_P * joint_force;  // P F_k
 		for (std::size_t c = 0; c < n; ++c) {
@@ -341,9 +476,10 @@ void Instrument::step() {
 		for (auto& hr : m.hears) {
 			const ModalBank& b = banks[hr.part];
 			const ModalModel& mm = b.model();
+			const double scale = b.frequency_scale();  // the quarter-period term needs the frequency it rings at now
 			double now = 0.0;
 			for (std::size_t n = 0; n < hr.gr.size(); ++n) {
-				const double v = b.modal_velocity(n), w = mm.omega(n), al = mm.decay_rate(n);
+				const double v = b.modal_velocity(n), w = mm.omega(n) * scale, al = mm.decay_rate(n);
 				now += hr.gr[n] * v;
 				if (w > al) {  // the quarter-period-shifted velocity of a decaying sinusoid (see header)
 					const double wd = std::sqrt(w * w - al * al);

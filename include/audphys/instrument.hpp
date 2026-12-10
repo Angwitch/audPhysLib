@@ -147,15 +147,18 @@ public:
 	std::size_t add_part(ModalModel model);
 	std::size_t parts() const { return banks.size(); }
 	ModalBank& part(std::size_t i) { return banks.at(i); }
-	// Change a part's pitch while it sounds (ModalBank::set_frequency_scale), keeping the exciters and
-	// joints on it consistent
+	// Change a part's pitch while it sounds (ModalBank::set_frequency_scale), keeping the exciters,
+	// joints and microphones on it consistent. Joint forces carry over (a retune is not a restart), and
+	// the microphones' per-mode gains are recomputed once the pitch has moved by mic_retune_tolerance.
 	void retune(std::size_t part, double scale);
+	static constexpr double mic_retune_tolerance = 0.005;  // fractional pitch change, ~9 cents
 	const ModalBank& part(std::size_t i) const { return banks.at(i); }
 	Site at(std::size_t part, const Point& p);  // registers p (or finds it, if already registered)
 
 	// ---- Joining parts
 	// Rigid: the two points move together. Spring-damper: force K (y_a - y_b) + R (v_a - v_b),
-	// pulling b toward a and a toward b. Points may be on the same part.
+	// pulling b toward a and a toward b. Points may be on the same part. Throws std::out_of_range if
+	// either Site names no part or point of this instrument.
 	void connect(Site a, Site b);
 	void connect(Site a, Site b, double stiffness, double damping);
 
@@ -169,7 +172,12 @@ public:
 		attach(std::move(e));
 		return ref;
 	}
-	void pluck(Site s, double height);   // see ModalBank::pluck
+	// Hold the point at `height` [m] and let go: the instrument starts from the static shape under a
+	// point force there, with no velocity (ModalBank::pluck). On a part with joints the WHOLE joined
+	// system takes that shape: the joint forces are solved statically together with the pluck force, so
+	// joined points start together and the joints start out carrying the force that holds them. height
+	// is then the point's true displacement (kept modes plus the left-out modes' residual flexibility).
+	void pluck(Site s, double height);
 	void strike(Site s, double impulse); // instant impulse [N s]
 	std::size_t exciters() const { return active.size(); }  // the ones still acting
 
@@ -198,12 +206,17 @@ private:
 	struct Joint { Site a, b; double K, R; bool rigid; };
 	struct Pickup { Site s; Measure what; double gain; std::size_t channel; };
 	struct Active { std::unique_ptr<Exciter> e; double gy, gv; };
-	struct Hearing { std::size_t part; std::vector<double> gr, gi; std::vector<double> line; std::size_t pos = 0; };
+	// gr, gi: per-mode complex gain, computed at the part's frequency scale `scale`
+	struct Hearing { std::size_t part; std::vector<double> gr, gi; std::vector<double> line; std::size_t pos = 0; double scale = 1.0; };
 	struct Mic {
 		acoustics::Microphone spec; std::size_t channel; Air air;
 		std::vector<Hearing> hears; std::mt19937 rng; std::normal_distribution<double> noise{ 0.0, 1.0 };
 	};
 	void build_microphones();
+	void hearing_gains(const Mic& m, Hearing& hr) const;
+	void check_site(const Site& s, const char* who) const;
+	double compliance(const Site& i, const Site& j) const;
+	void pluck_joined(Site s, double height);
 
 	void attach(std::unique_ptr<Exciter> e);
 	double gain(const Site& i, const Site& j, bool velocity) const;

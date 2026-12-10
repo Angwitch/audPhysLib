@@ -151,14 +151,24 @@ void ModalBank::apply_impulse(std::size_t i, double J) {
 // p is F * sum phi_n(p)^2 / (m_n w_n^2), which fixes F for the requested h.
 void ModalBank::pluck(std::size_t i, double hgt) {
 	if (predicted) throw std::logic_error("ModalBank::pluck: call before predict()");
-	const auto& s = phi.at(i);
-	double compliance = 0.0;
-	for (std::size_t n = 0; n < q.size(); ++n) {
-		const double w = mm.omega(n) * scale;
-		compliance += s[n] * s[n] / (mm.modal_mass(n) * w * w);
-	}
+	const double compliance = modal_compliance(i, i);
 	if (!(compliance > 0.0)) throw std::invalid_argument("ModalBank::pluck: no mode moves at this point");
-	const double F = hgt / compliance;
+	apply_static_force(i, hgt / compliance);
+}
+
+double ModalBank::modal_compliance(std::size_t i, std::size_t j) const {
+	const auto &a = phi.at(i), &b = phi.at(j);
+	double g = 0.0;
+	for (std::size_t n = 0; n < a.size(); ++n) {
+		const double w = mm.omega(n) * scale;
+		g += a[n] * b[n] / (mm.modal_mass(n) * w * w);
+	}
+	return g;
+}
+
+void ModalBank::apply_static_force(std::size_t i, double F) {
+	if (predicted) throw std::logic_error("ModalBank::apply_static_force: call before predict()");
+	const auto& s = phi.at(i);
 	for (std::size_t n = 0; n < q.size(); ++n) {
 		const double w = mm.omega(n) * scale;
 		q[n] += s[n] * F / (mm.modal_mass(n) * w * w);

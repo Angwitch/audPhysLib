@@ -128,6 +128,14 @@ public:
 	// Flexibility between points i and j missing from the kept modes: G(p_i, p_j) - sum phi_i phi_j / (m w^2),
 	// or 0 if the model has no static compliance [m/N]
 	double residual_compliance(std::size_t i, std::size_t j) const;
+	// Flexibility between points i and j carried by the kept modes alone, at the current frequency
+	// scale: sum phi_i phi_j / (m (w s)^2) [m/N]. Together with residual_compliance it is the part's
+	// whole static compliance G(p_i, p_j).
+	double modal_compliance(std::size_t i, std::size_t j) const;
+	// Add the kept modes' static deflection under a steady force F [N] at point i, with no velocity:
+	// q_n += phi_n(p_i) F / (m_n (w_n s)^2). pluck() is this with F chosen for a height; the Instrument
+	// uses it to pluck joined parts, where several forces act at once. Call before predict().
+	void apply_static_force(std::size_t i, double F);
 
 private:
 	double sum(const std::vector<double>& x, std::size_t i) const;

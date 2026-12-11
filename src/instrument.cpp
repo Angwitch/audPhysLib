@@ -157,10 +157,6 @@ Site Instrument::at(std::size_t part, const Point& p) {
 	return { part, b.add_point(p) };
 }
 
-// Fix (code review, step 7): Sites used to be stored unchecked, and step() / build_joint_solver()
-// index banks[...] without bounds checks, so a wrong part number was undefined behaviour (garbage or
-// a crash, far from the mistake). Every public entry that takes a Site now checks it here, where the
-// mistake is made.
 void Instrument::check_site(const Site& s, const char* who) const {
 	if (s.part >= banks.size())
 		throw std::out_of_range(std::string(who) + ": no part " + std::to_string(s.part));
@@ -205,22 +201,13 @@ void Instrument::retune(std::size_t part, double scale) {
 	}
 	for (const auto& j : joints)
 		if (j.a.part == part || j.b.part == part) { joints_dirty = true; break; }
-	// Fix (code review, step 7): microphone gains were computed once, at the pitch the part was built
-	// with, and never refreshed, so after a retune each mode was heard as if at its old frequency.
-	// Recomputing every gain on every retune is costly (the radiator's field per mode), so it is done
-	// once the pitch has moved by more than mic_retune_tolerance since the last computation; step()
-	// always uses the exact current frequency for the quarter-period term.
+
 	if (!mics_dirty)
 		for (auto& m : mics)
 			for (auto& hr : m.hears)
 				if (hr.part == part && std::abs(scale / hr.scale - 1.0) > mic_retune_tolerance) hearing_gains(m, hr);
 }
 
-// Fix (code review, step 7): pluck used to put the plucked part alone into its own static shape. A
-// joined end is usually a Free end, and a Free end lifts with the pluck: in the header's example the
-// string's joined end started 2 mm away from the body, and the rigid joint then snapped it back within
-// three samples, a click into the body on every note. Now a part with joints is plucked as part of the
-// joined system (pluck_joined); a part with none keeps the exact old behaviour.
 void Instrument::pluck(Site s, double height) {
 	check_site(s, "Instrument::pluck");
 	for (const auto& j : joints)
@@ -432,11 +419,6 @@ void Instrument::step() {
 	}
 
 	if (!joints.empty()) {
-		// Fix (code review, step 7): joint_force is F_k, the force the joints carry at the start of the
-		// step: real state, which the trapezoidal step averages with the new force. It used to be zeroed
-		// on EVERY rebuild, and a retune of a joined part forces a rebuild, so each retune made the joints
-		// do spurious work (a lossless pair retuned by 1e-12 every 32 samples lost 45% of its energy in
-		// 1 s). The matrices are rebuilt as before; the forces are reset only when joints were added.
 		if (joints_dirty) {
 			build_joint_solver();
 			if (joint_force.size() != joints.size()) joint_force.assign(joints.size(), 0.0);

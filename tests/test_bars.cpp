@@ -1,8 +1,10 @@
 #include "check.hpp"
 #include "audphys/bars.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 using namespace audphys::bars;
 
@@ -124,4 +126,65 @@ TEST(bar_modes_sum_to_static_compliance) {
 	}
 	const auto ff = modal_model(BarModes(slender_bar(), BoundaryConditions::Free, BoundaryConditions::Free, 1e5), 0.0);
 	CHECK(!ff.has_static_compliance());
+}
+
+static Bar thick_bar(double s) {
+	const double L = 0.1, w = 0.02, t = L / s * std::sqrt(12.0);
+	return Bar::isotropic(L, w * t, w * t * t * t / 12, 2e11, 0.3, 7850.0, kprime_rectangle(0.3));
+}
+
+TEST(bar_rejects_bad_input) {
+	CHECK_THROWS(Bar(0.0, 1e-4, 1e-10, 2e11, 8e10, 7850.0, 0.85));
+	CHECK_THROWS(Bar(1.0, 1e-4, -1e-10, 2e11, 8e10, 7850.0, 0.85));
+	CHECK_THROWS(Bar(1.0, 1e-4, 1e-10, 2e11, 8e10, 7850.0, 0.0));
+	CHECK_THROWS(Bar::isotropic(1.0, 1e-4, 1e-10, 2e11, 0.5, 7850.0, 0.85));
+	CHECK_THROWS(Bar::isotropic(1.0, 1e-4, 1e-10, 2e11, -1.0, 7850.0, 0.85));
+}
+
+TEST(bar_hinged_hinged_thick_matches_exact_spectrum) {
+	const double pi = std::numbers::pi, wbar_max = 60.0;
+	for (double s : { 10.0, 21.7, 24.0, 28.9 }) {
+		const Bar b = thick_bar(s);
+		const double s2 = b.get_s2(), u2 = b.get_upsilon2();
+		std::vector<double> expected;
+		for (int n = 1; n < 200; ++n) {
+			const double wb = wbar_from_a(n * pi, s2, u2);
+			if (wb <= wbar_max) expected.push_back(wb);
+		}
+		const double wc = critical_wbar(s2, u2);
+		if (wc <= wbar_max) expected.push_back(wc);
+		for (int n = 1; n < 200; ++n) {
+			auto f = [&](double wb) { const Dispersion d = dispersion(wb, s2, u2); return (d.above ? d.b : -d.b) - n * pi; };
+			const double lo = wc * (1.0 + 1e-12);
+			if (f(lo) > 0.0 || f(wbar_max) < 0.0) continue;
+			expected.push_back(brent(f, lo, wbar_max, 1e-13, std::size_t(200)));
+		}
+		std::sort(expected.begin(), expected.end());
+		const BarModes m(b, BoundaryConditions::Hinged, BoundaryConditions::Hinged, wbar_max * b.get_wave_speed() / b.get_length());
+		CHECK(m.count() == expected.size());
+		for (std::size_t n = 0; n < std::min(m.count(), expected.size()); ++n) CHECK_NEAR(m.wbar(n), expected[n], 1e-9);
+	}
+}
+
+TEST(bar_close_mode_pairs_are_found) {
+	using BC = BoundaryConditions;
+	const double s = 4.8, wbar_max = 60.0;
+	const Bar b = thick_bar(s);
+	const double s2 = b.get_s2(), u2 = b.get_upsilon2();
+	for (auto [base, end] : { std::pair{ Base::FF, BC::Free }, std::pair{ Base::CC, BC::Clamped } }) {
+		auto f = [&](double a) { return freq_eq(base, a, s2, u2); };
+		const double a_max = dispersion(wbar_max, s2, u2).a, a_c = critical_a(s2, u2);
+		std::size_t reference = 0;
+		for (auto [lo, hi] : { std::pair{ 1e-3, std::min(a_max, a_c * (1 - 1e-9)) }, std::pair{ a_c * (1 + 1e-9), a_max } }) {
+			if (hi <= lo) continue;
+			for (const auto& [x0, x1] : bracket_finder(f, lo, hi, int(std::ceil((hi - lo) / 1e-4)))) {
+				const double r = (x0 == x1) ? x0 : brent(f, x0, x1, 1e-13, std::size_t(200));
+				const Mat4 F = build_F(end, end, dispersion_at_a(r, s2, u2), u2);
+				if (residual(F, null_vector(F)) < 1e-6) ++reference;
+			}
+		}
+		const BarModes m(b, end, end, wbar_max * b.get_wave_speed() / b.get_length());
+		CHECK(reference == 52);
+		CHECK(m.count() == reference);
+	}
 }

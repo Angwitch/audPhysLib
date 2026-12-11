@@ -200,18 +200,45 @@ std::vector<double> scan_roots(Base base, double s2, double u2, double wbar_max)
 	const double gap   = 1e-9 * a_c;      // stay off the cutoff itself, where b = 0
 
 	std::vector<double> roots;
+	auto keep = [&](double r) {
+		const Mat4 F = build_F(left, right, dispersion_at_a(r, s2, u2), u2);
+		if (residual(F, null_vector(F)) < 1e-6) roots.push_back(r);
+	};
+	auto refine = [&](double x0, double x1) { return brent(f, x0, x1, 1e-13, std::size_t(200)); };
 	auto scan = [&](double lo, double hi) {
 		if (hi <= lo) return;
 		const int steps = std::max(1, static_cast<int>(std::ceil((hi - lo) / h)));
-		for (const auto& [x0, x1] : bracket_finder(f, lo, hi, steps)) {
-			const double r = (x0 == x1) ? x0 : brent(f, x0, x1, 1e-13, std::size_t(200));
-			const Dispersion d = dispersion_at_a(r, s2, u2);
-			if (residual(build_F(left, right, d, u2), null_vector(build_F(left, right, d, u2))) < 1e-6)
-				roots.push_back(r);
+		std::vector<double> x(std::size_t(steps) + 1), fx(x.size());
+		for (std::size_t i = 0; i < x.size(); ++i) {
+			x[i] = lo + (hi - lo) * double(i) / double(steps);
+			fx[i] = f(x[i]);
+		}
+		for (std::size_t i = 0; i < x.size(); ++i) {
+			if (fx[i] == 0.0) keep(x[i]);
+			else if (i + 1 < x.size() && fx[i] * fx[i + 1] < 0.0) keep(refine(x[i], x[i + 1]));
+		}
+		for (std::size_t i = 1; i + 1 < x.size(); ++i) {
+			if (!(fx[i - 1] * fx[i] > 0.0 && fx[i] * fx[i + 1] > 0.0)) continue;
+			if (std::abs(fx[i]) > std::abs(fx[i - 1]) || std::abs(fx[i]) > std::abs(fx[i + 1])) continue;
+			const double sg = fx[i] > 0.0 ? 1.0 : -1.0;
+			auto g = [&](double t) { return sg * f(t); };
+			const double phi = 0.5 * (std::sqrt(5.0) - 1.0);
+			double p = x[i - 1], q = x[i + 1];
+			double c1 = q - phi * (q - p), c2 = p + phi * (q - p), g1 = g(c1), g2 = g(c2);
+			for (int it = 0; it < 80; ++it) {
+				if (g1 < 0.0 || g2 < 0.0) break;
+				if (g1 < g2) { q = c2; c2 = c1; g2 = g1; c1 = q - phi * (q - p); g1 = g(c1); }
+				else         { p = c1; c1 = c2; g1 = g2; c2 = p + phi * (q - p); g2 = g(c2); }
+			}
+			const double m = g1 < g2 ? c1 : c2;
+			if (std::min(g1, g2) < 0.0) { keep(refine(x[i - 1], m)); keep(refine(m, x[i + 1])); }
 		}
 	};
 	scan(1e-3, std::min(a_max, a_c - gap));  // a = 0 is the rigid-body mode, excluded
 	scan(a_c + gap, a_max);
+	std::sort(roots.begin(), roots.end());
+	roots.erase(std::unique(roots.begin(), roots.end(), [](double p, double q) { return std::abs(p - q) <= 1e-9 * std::max(1.0, q); }),
+	            roots.end());
 	return roots;
 }
 

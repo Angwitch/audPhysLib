@@ -87,7 +87,6 @@
 #include "modal.hpp"
 #include "tools.hpp"
 
-// Although this is named bars, can also be used to modelling stiff strings. 
 namespace audphys::bars{
 
 enum class BoundaryConditions { Free, Clamped, Hinged, Sliding };
@@ -102,9 +101,13 @@ class Bar {
 public:
 	
 	Bar(double L_, double A_, double I_, double E_, double G_, double rho_, double kprime_)
-		: L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {}
+		: L(L_), A(A_), I(I_), E(E_), G(G_), rho(rho_), kprime(kprime_) {
+		if (!(L > 0.0) || !(A > 0.0) || !(I > 0.0) || !(E > 0.0) || !(G > 0.0) || !(rho > 0.0) || !(kprime > 0.0))
+			throw std::invalid_argument("Bar: need L, A, I, E, G, rho, kprime > 0");
+	}
 
 	static Bar isotropic(double L, double A, double I, double E, double v, double rho, double kprime) {
+		if (!(v > -1.0) || !(v < 0.5)) throw std::invalid_argument("Bar::isotropic: need -1 < Poisson ratio < 0.5");
 		return Bar(L, A, I, E, E / (2.0 * (1.0 + v)), rho, kprime);
 	} // For istropic materials (steel, aluminium, etc.) the shear modulus
      // is fixed by E and v.

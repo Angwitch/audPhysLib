@@ -21,7 +21,10 @@
 // Each microphone capsule has a position, an axis and a first-order pattern
 //     gain(theta) = (1 - a) + a cos(theta)    a = 0 omni, 0.5 cardioid, 1 figure-of-8
 // where theta is the angle between the capsule's axis and the direction the sound comes from.
-// Not modelled: frequency-dependent absorption, air absorption, scattering, the source's own directivity.
+// Walls may absorb differently in each frequency band (Absorption, below): carpet and curtains take the
+// treble, thin panels and windows resonate and take the bass. Each band then gets its own images and its
+// own tail, so the reverberation time differs from band to band.
+// Not modelled: air absorption, scattering, absorption depending on the angle a sound arrives at.
 
 #include <array>
 #include <cstddef>
@@ -44,6 +47,17 @@ Shoebox uniform(double lx, double ly, double lz, double alpha);
 
 double sabine_t60(const Shoebox& room, const Air& air = {});
 double eyring_t60(const Shoebox& room, const Air& air = {});
+
+// Absorption that depends on frequency: for each band, the fraction of energy each surface absorbs per
+// bounce. Used in place of the Shoebox's own `absorption` (which is the one-band case: flat()).
+struct Absorption {
+	std::vector<double> edges;                 // band edges [Hz], ascending; there are edges.size() + 1 bands
+	std::vector<std::array<double, 6>> bands;  // per band, the surfaces in Shoebox::absorption's order
+	std::size_t band_of(double f) const;       // the band holding frequency f [Hz]
+	static Absorption flat(const Shoebox& room);
+};
+// Eyring's reverberation time in each band of `walls`
+std::vector<double> eyring_t60(const Shoebox& room, const Absorption& walls, const Air& air = {});
 
 struct Capsule {
 	Point position;
@@ -86,8 +100,11 @@ struct Pose {
 
 struct Response {
 	std::vector<std::vector<float>> channels;  // one per capsule, at the given sample rate
-	std::size_t images = 0;                    // image sources used
-	double t60 = 0.0;                          // the tail's reverberation time [s]
+	std::size_t images = 0;                    // image sources used (in the first band)
+	double t60 = 0.0;                          // the tail's reverberation time [s]; with banded walls, the band
+	                                           // holding 707 Hz (between the 500 Hz and 1 kHz octaves)
+	std::vector<double> band_edges;            // the bands the response was built in [Hz] (none: one band)
+	std::vector<double> band_t60;              // and each band's reverberation time [s]
 };
 
 // Impulse response from `source` to each capsule, `length` seconds long. Image sources whose sound
@@ -101,6 +118,13 @@ Response impulse_response(const Shoebox& room, const Point& source, const std::v
 // then the bands are joined with complementary linear-phase filters (they sum to exactly the original
 // when every band has the same gains).
 Response impulse_response(const Shoebox& room, const Pose& source, const Directivity& directivity,
+                          const std::vector<Capsule>& capsules, double rate, double length, double tail_from = 0.25,
+                          int max_order = 60, unsigned seed = 1, const Air& air = {});
+
+// The same with walls that absorb differently by frequency. The response is built in the bands of both
+// `walls` and `directivity` (their edges merged); each band uses the source's gains and the walls'
+// absorption for the band holding its centre.
+Response impulse_response(const Shoebox& room, const Absorption& walls, const Pose& source, const Directivity& directivity,
                           const std::vector<Capsule>& capsules, double rate, double length, double tail_from = 0.25,
                           int max_order = 60, unsigned seed = 1, const Air& air = {});
 

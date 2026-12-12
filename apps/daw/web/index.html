@@ -58,15 +58,16 @@
       <button class="sbtn" id="btn-del-clip" title="Delete the selected clip (Delete)">Delete</button>
       <span class="spacer"></span>
       <label class="zoom" id="zoom-box">Zoom <input type="range" id="zoom" min="36" max="160" value="72"></label>
+      <button class="sbtn" id="btn-room" title="The room: size, presets and what each surface is made of">Room</button>
       <label class="room-switch" id="room-box"><input type="checkbox" id="room-on" checked> Hear the room</label>
     </div>
     <div id="stage">
       <svg id="stage-svg" aria-label="Floor plan: instruments and the microphone"></svg>
       <div id="callout" hidden>
-        <section class="co-top"><h3>DAW tooling</h3><div id="co-tooling"></div></section>
+        <section class="co-top"><h3 id="co-top-title">DAW tooling</h3><div id="co-tooling"></div></section>
         <section class="co-bottom"><h3 id="co-mod-title">Instrument modifications</h3><div id="co-mods"></div></section>
       </div>
-      <p id="stage-hint">Drag players and the microphone; click one for its tools.</p>
+      <p id="stage-hint">Drag players, the microphone and the walls; click one for its tools.</p>
     </div>
     <div class="arr-body" hidden>
       <div id="track-heads"></div>

@@ -76,9 +76,19 @@ int main() {
 		const auto vd = daw::render(violin, 69, 0.75, 1.0, V, &e);
 		const auto vr = bridge::parse(bridge::render("[6, 69, 0.75, 1.0, [0.1, 1, 0.8, 1, 0.328, 1], [2, 0.3, 0, 0.5, 100, 0]]"));
 		check(floats(vr.fields.at("L").text) == vd.left, "render with a pitch line");
-		const auto room = bridge::parse(bridge::room("[12, 9, 5, 0.28, 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5]"));
-		const auto rd = daw::room_response({ 12, 9, 5, 0.28, 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5 });
+		// walls: carpet on the floor, hard elsewhere, given surface by surface as the page sends them
+		std::string walls = "[";
+		daw::Walls w = daw::flat_walls(0.05);
+		w[4] = { 0.02, 0.06, 0.14, 0.37, 0.60, 0.65 };
+		for (int s = 0; s < daw::SURFACES; ++s)
+			for (int o = 0; o < daw::OCTAVES; ++o) walls += (s || o ? "," : "") + std::to_string(w[std::size_t(s)][std::size_t(o)]);
+		walls += "]";
+		const auto room = bridge::parse(bridge::room("[12, 9, 5, " + walls + ", 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5]"));
+		const auto rd = daw::room_response({ 12, 9, 5, w, 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5 });
 		check(floats(room.fields.at("L").text) == rd.left && std::abs(room.fields.at("t60").number - rd.t60) < 1e-5, "room response");
+		bool short_walls = false;
+		try { bridge::room("[12, 9, 5, [0.1, 0.2], 4, 4, 1.1, 6, 6.4, 1.6, -1.5708, 0, 3, 6, 0.5]"); } catch (const std::exception&) { short_walls = true; }
+		check(short_walls, "walls with the wrong count are refused");
 		const auto pat = bridge::parse(bridge::pattern("[7, 0.1]"));
 		check(pat.fields.at("data").items.size() == 4 * 72 && !pat.fields.at("summary").text.empty(), "radiation pattern");
 		bool refused = false;

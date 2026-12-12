@@ -58,7 +58,28 @@ The main view is a floor plan: players stand where you drag them, and one stereo
 cardioids, spaced omnis, or Blumlein figure-of-8s) stands and points where you put it. Clicking a player
 opens its callout: DAW tooling on top (name, mute, solo, volume, level, distance and arrival time at the
 microphone, its clips, which instrument it is) and the instrument's own modifications below. Clicking the
-microphone opens its settings and the room's (size, wall absorption, reverberation time).
+microphone opens its settings.
+
+## The room
+
+The room is a box, from a 3 × 3 m booth to a 30 × 30 m hall, up to 15 m high. **Room** (above the plan,
+or the link under it) opens its panel:
+
+- **Presets**: rehearsal hall (the default), recording studio, living room, concert hall, stone church,
+  tiled bathroom, vocal booth. Choosing one keeps the microphone in the same place relative to the room
+  and the players in the same places around it.
+- **Size**: width, depth and height sliders; or drag a wall on the plan (half-metre steps), or a corner to
+  move two walls at once. Players and the microphone stay where they are unless a wall pushes them.
+- **Surfaces**: each of the six (four walls, floor, ceiling) is made of a material: plaster, concrete,
+  brick or stone, ceramic tiles, plasterboard, wood panelling, wooden floor, glass, carpet, heavy
+  curtains, empty seats or pews, an audience, acoustic ceiling tiles, acoustic panels. Each absorbs a
+  different share of the sound at each octave from 125 Hz to 4 kHz (typical published coefficients):
+  carpet and curtains take the treble, thin panels and windows the bass, tiles and stone almost
+  nothing. Click a wall on the plan to pick its material; walls are drawn in their material's colour.
+- **Reverberation by pitch**: how long the room rings at each octave (Eyring's formula), and the volume.
+
+Projects saved before materials existed open with their one absorption on all six surfaces ("Flat,
+28% absorbed"), so they sound as they did.
 
 ## Choosing, changing and removing instruments
 
@@ -109,7 +130,11 @@ pitch measured at four notes per instrument.
 Each track's rendered sound is treated as what its instrument sends out, measured at 1 m. The room carries
 it to each capsule: `room::impulse_response` (direct sound, every wall reflection up to 0.1 s as a mirror
 image source, then a reverberant tail at Eyring's decay rate), applied by a Web Audio convolver per track,
-recomputed whenever something moves. "Hear the room" off returns to the dry, panned mix.
+recomputed whenever something moves. The response is built in seven frequency bands (edges 250 Hz to
+8 kHz, merged with the instrument's own pattern bands), each with the surfaces' absorption for that band
+(the mean of the octaves at its ends), so a carpeted room's tail is darker than a tiled one's. It runs
+until the longest-ringing band has died away by 60 dB, at most 6 s. "Hear the room" off returns to the
+dry, panned mix.
 
 Players also face a direction (drag the small handle on each, or "Face the mic" in its callout), and each
 instrument sends its sound out in its own pattern (`daw::radiation`, built from `room::piston` and

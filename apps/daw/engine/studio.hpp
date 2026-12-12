@@ -4,6 +4,7 @@
 
 #include "instruments.hpp"
 
+#include <array>
 #include <vector>
 
 namespace daw {
@@ -12,8 +13,17 @@ namespace daw {
 // z up [m]; `facing` is the microphone's direction in the floor plane [rad]; kind 0 = XY cardioids at
 // +-45 degrees, 1 = spaced omni pair 40 cm apart, 2 = Blumlein figure-of-8s. The source is the given
 // instrument, turned to `yaw` [rad], radiating its own pattern (radiation()).
+//
+// The walls: for each surface, the fraction of sound energy it absorbs at the octaves 125, 250, 500,
+// 1000, 2000 and 4000 Hz (the way absorption coefficients are published). Surfaces in the library's
+// order: x = 0 and x = lx (left, right on the plan), y = 0 and y = ly (top, bottom), floor, ceiling.
+constexpr int SURFACES = 6, OCTAVES = 6;
+using Walls = std::array<std::array<double, OCTAVES>, SURFACES>;
+Walls flat_walls(double alpha);  // every surface absorbing the same at every frequency
+
 struct RoomRequest {
-	double lx, ly, lz, alpha;  // room size [m] and wall absorption
+	double lx, ly, lz;         // room size [m]
+	Walls walls;
 	double sx, sy, sz;         // source
 	double mx, my, mz, facing; // microphone
 	int kind;
@@ -21,6 +31,7 @@ struct RoomRequest {
 	int instrument;
 	double yaw;
 };
+// t60: the reverberation time at mid frequencies (the band holding 707 Hz) [s]
 struct RoomResponse { std::vector<float> left, right; double t60 = 0.0; };
 RoomResponse room_response(const RoomRequest& r);
 

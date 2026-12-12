@@ -96,9 +96,73 @@ function demoSong() {
   song.tracks.forEach((t) => { t.facing = faceMic(song.stage, t.pos); });
   return song;
 }
-// A small recording hall, the microphone in the middle facing the players, who stand in an arc
+// ---- The room: a box whose six surfaces are each made of a material. A material absorbs a fraction of
+// the sound energy that hits it, different at each octave (125, 250, 500, 1000, 2000, 4000 Hz): typical
+// published coefficients (Kinsler, Fundamentals of Acoustics, and standard tables). Hard surfaces reflect
+// nearly everything; carpet and curtains take the treble; thin panels and windows resonate and take bass.
+const MATERIALS = {
+  plaster: { name: 'Plaster', a: [0.013, 0.015, 0.02, 0.03, 0.04, 0.05], color: '#e4ded2' },
+  concrete: { name: 'Concrete, painted', a: [0.10, 0.05, 0.06, 0.07, 0.09, 0.08], color: '#9aa0a8' },
+  brick: { name: 'Brick or stone', a: [0.03, 0.03, 0.03, 0.04, 0.05, 0.07], color: '#b4694e' },
+  tiles: { name: 'Ceramic tiles', a: [0.01, 0.01, 0.01, 0.01, 0.02, 0.02], color: '#cde4ea' },
+  plasterboard: { name: 'Plasterboard on studs', a: [0.29, 0.10, 0.05, 0.04, 0.07, 0.09], color: '#cfcac0' },
+  wood_panel: { name: 'Wood panelling', a: [0.42, 0.21, 0.10, 0.08, 0.06, 0.06], color: '#b07a40' },
+  wood_floor: { name: 'Wooden floor', a: [0.15, 0.11, 0.10, 0.07, 0.06, 0.07], color: '#8d5b30' },
+  glass: { name: 'Glass (windows)', a: [0.35, 0.25, 0.18, 0.12, 0.07, 0.04], color: '#78b6d6' },
+  carpet: { name: 'Carpet on concrete', a: [0.02, 0.06, 0.14, 0.37, 0.60, 0.65], color: '#8a4f78' },
+  curtains: { name: 'Heavy curtains', a: [0.14, 0.35, 0.55, 0.72, 0.70, 0.65], color: '#a8323f' },
+  seats: { name: 'Seats or pews, empty', a: [0.19, 0.37, 0.56, 0.67, 0.61, 0.59], color: '#7a5640' },
+  audience: { name: 'Audience in seats', a: [0.39, 0.57, 0.80, 0.94, 0.92, 0.87], color: '#c49a6c' },
+  ceiling_tiles: { name: 'Acoustic ceiling tiles', a: [0.70, 0.66, 0.72, 0.92, 0.88, 0.75], color: '#b9c3ca' },
+  panels: { name: 'Acoustic panels', a: [0.20, 0.65, 0.95, 0.95, 0.95, 0.90], color: '#55708a' },
+};
+const OCTAVES = [125, 250, 500, 1000, 2000, 4000];
+// The six surfaces, in the engine's order: x = 0, x = width, y = 0, y = depth (left, right, top and
+// bottom of the floor plan), floor, ceiling
+const SURFACES = [['left', 'Left wall'], ['right', 'Right wall'], ['top', 'Top wall'], ['bottom', 'Bottom wall'], ['floor', 'Floor'], ['ceiling', 'Ceiling']];
+const ROOM_MIN = { w: 3, d: 3, h: 2.4 }, ROOM_MAX = { w: 30, d: 30, h: 15 };
+const ROOM_PRESETS = {
+  rehearsal: { name: 'Rehearsal hall', w: 12, d: 9, h: 5, s: { left: 'plasterboard', right: 'plasterboard', top: 'wood_panel', bottom: 'curtains', floor: 'wood_floor', ceiling: 'ceiling_tiles' } },
+  studio: { name: 'Recording studio', w: 9, d: 7, h: 3.5, s: { left: 'panels', right: 'wood_panel', top: 'panels', bottom: 'glass', floor: 'wood_floor', ceiling: 'panels' } },
+  living: { name: 'Living room', w: 6, d: 5, h: 2.7, s: { left: 'plasterboard', right: 'glass', top: 'plasterboard', bottom: 'curtains', floor: 'carpet', ceiling: 'plaster' } },
+  hall: { name: 'Concert hall', w: 26, d: 30, h: 15, s: { left: 'wood_panel', right: 'wood_panel', top: 'wood_panel', bottom: 'plaster', floor: 'audience', ceiling: 'plaster' } },
+  church: { name: 'Stone church', w: 16, d: 30, h: 15, s: { left: 'brick', right: 'brick', top: 'brick', bottom: 'brick', floor: 'seats', ceiling: 'plaster' } },
+  bathroom: { name: 'Tiled bathroom', w: 3.5, d: 3, h: 2.5, s: { left: 'tiles', right: 'tiles', top: 'tiles', bottom: 'glass', floor: 'tiles', ceiling: 'plaster' } },
+  booth: { name: 'Vocal booth', w: 3, d: 3, h: 2.4, s: { left: 'panels', right: 'panels', top: 'panels', bottom: 'panels', floor: 'carpet', ceiling: 'panels' } },
+};
+// A surface is a material's key, or a number: the same absorption at every frequency (projects saved
+// before materials existed)
+const absorptionOf = (v) => (typeof v === 'number' ? OCTAVES.map(() => v) : (MATERIALS[v] || MATERIALS.plaster).a);
+const surfaceName = (v) => (typeof v === 'number' ? `Flat, ${Math.round(100 * v)}% absorbed` : (MATERIALS[v] || MATERIALS.plaster).name);
+const surfaceColor = (v) => (typeof v === 'number' ? '#9aa0a8' : (MATERIALS[v] || MATERIALS.plaster).color);
+// What the engine takes: 6 surfaces x 6 octaves, surface by surface
+const wallsOf = (R) => SURFACES.flatMap(([k]) => absorptionOf(R.surfaces[k]));
+// Eyring's reverberation time at each octave: T60 = 0.161 V / (-S ln(1 - mean absorption))
+function octaveT60(R) {
+  const area = { left: R.d * R.h, right: R.d * R.h, top: R.w * R.h, bottom: R.w * R.h, floor: R.w * R.d, ceiling: R.w * R.d };
+  const V = R.w * R.d * R.h, S = 2 * (R.w * R.d + R.w * R.h + R.d * R.h);
+  return OCTAVES.map((_, k) => {
+    const A = SURFACES.reduce((sum, [key]) => sum + area[key] * absorptionOf(R.surfaces[key])[k], 0);
+    return 0.161 * V / (-S * Math.log(1 - Math.min(A / S, 0.999)));
+  });
+}
+function presetRoom(key) { const p = ROOM_PRESETS[key]; return { w: p.w, d: p.d, h: p.h, preset: key, surfaces: { ...p.s } }; }
+// Older projects: one absorption for every surface. Their rooms keep it (as flat surfaces) and sound the same.
+function fixStage(stage) {
+  const R = stage.room;
+  if (!R.surfaces) {
+    const a = typeof R.alpha === 'number' ? R.alpha : 0.28;
+    R.surfaces = Object.fromEntries(SURFACES.map(([k]) => [k, a]));
+    R.preset = 'custom';
+  }
+  delete R.alpha;
+  for (const [k] of SURFACES) if (R.surfaces[k] == null || (typeof R.surfaces[k] !== 'number' && !MATERIALS[R.surfaces[k]])) R.surfaces[k] = 'plaster';
+  if (!ROOM_PRESETS[R.preset]) R.preset = 'custom';
+  return stage;
+}
+// A rehearsal hall, the microphone in the middle facing the players, who stand in an arc
 function defaultStage() {
-  return { on: true, room: { w: 12, d: 9, h: 5, alpha: 0.28 }, mic: { x: 6, y: 6.4, facing: -Math.PI / 2, kind: 0, gain: 10 } };
+  return { on: true, room: presetRoom('rehearsal'), mic: { x: 6, y: 6.4, facing: -Math.PI / 2, kind: 0, gain: 10 } };
 }
 function faceMic(stage, pos) { return Math.atan2(stage.mic.y - pos.y, stage.mic.x - pos.x); }
 function arcPosition(stage, i, n) {
@@ -149,7 +213,7 @@ const engine = {
               const r = await window.audphysRender(m.inst, m.note, m.vel, m.hold, m.params, m.curve);
               slot.onmessage({ data: { type: 'done', id: m.id, L: f32(r.L), R: f32(r.R), ms: r.ms } });
             } else if (m.type === 'room') {
-              const q = m.room, r = await window.audphysRoom(q.lx, q.ly, q.lz, q.alpha, q.sx, q.sy, q.sz, q.mx, q.my, q.mz, q.facing, q.kind, q.seed, q.inst, q.yaw);
+              const q = m.room, r = await window.audphysRoom(q.lx, q.ly, q.lz, q.walls, q.sx, q.sy, q.sz, q.mx, q.my, q.mz, q.facing, q.kind, q.seed, q.inst, q.yaw);
               slot.onmessage({ data: { type: 'room', id: m.id, L: f32(r.L), R: f32(r.R), t60: r.t60 } });
             } else if (m.type === 'pattern') {
               const r = await window.audphysPattern(m.inst, m.elev);
@@ -183,7 +247,9 @@ const engine = {
             const f = ex.daw_render(m.inst, m.note, m.vel, m.hold);
             fake.onmessage({ data: { type: 'done', id: m.id, L: new Float32Array(mem.buffer, ex.daw_left(), f).slice(), R: new Float32Array(mem.buffer, ex.daw_right(), f).slice() } });
           } else if (m.type === 'room') {
-            const r = m.room, f = ex.daw_room(r.lx, r.ly, r.lz, r.alpha, r.sx, r.sy, r.sz, r.mx, r.my, r.mz, r.facing, r.kind, r.seed, r.inst, r.yaw);
+            const r = m.room;
+            new Float64Array(mem.buffer, ex.daw_walls(), 36).set(r.walls);
+            const f = ex.daw_room(r.lx, r.ly, r.lz, r.sx, r.sy, r.sz, r.mx, r.my, r.mz, r.facing, r.kind, r.seed, r.inst, r.yaw);
             fake.onmessage({ data: { type: 'room', id: m.id, L: new Float32Array(mem.buffer, ex.daw_room_left(), f).slice(), R: new Float32Array(mem.buffer, ex.daw_room_right(), f).slice(), t60: ex.daw_room_t60() } });
           } else if (m.type === 'pattern') {
             const d = new Float64Array(4 * 72);
@@ -257,8 +323,10 @@ const engine = {
     this.pump();
     return k;
   },
-  room(spec, cb) {
-    this.queue.push({ key: 'room|' + Math.random(), pri: -5e8, cb, msg: { type: 'room', room: spec, params: [] } });
+  // tag: a newer request with the same tag replaces one still waiting (the stage's rooms while dragging)
+  room(spec, cb, tag) {
+    if (tag) this.queue = this.queue.filter((j) => j.tag !== tag);
+    this.queue.push({ key: 'room|' + Math.random(), pri: -5e8, cb, tag, msg: { type: 'room', room: spec, params: [] } });
     this.pump();
   },
   pattern(inst, elev, cb) {
@@ -1468,7 +1536,7 @@ function stageIR(t, immediate) {
   if (!ctx || !engine.cat || !song.stage || !t.pos) return;
   const go = () => {
     const S = song.stage, r = S.room, m = S.mic;
-    engine.room({ lx: r.w, ly: r.d, lz: r.h, alpha: r.alpha, sx: t.pos.x, sy: t.pos.y, sz: SRC_Z, mx: m.x, my: m.y, mz: MIC_Z, facing: m.facing, kind: m.kind, seed: t.id, inst: engine.byId[t.inst].index, yaw: t.facing ?? 0 }, (d) => {
+    engine.room({ lx: r.w, ly: r.d, lz: r.h, walls: wallsOf(r), sx: t.pos.x, sy: t.pos.y, sz: SRC_Z, mx: m.x, my: m.y, mz: MIC_Z, facing: m.facing, kind: m.kind, seed: t.id, inst: engine.byId[t.inst].index, yaw: t.facing ?? 0 }, (d) => {
       const b = buses.get(t.id);
       if (!b || !d.L || ctx.sampleRate !== 48000) return;
       const buf = ctx.createBuffer(2, d.L.length, 48000);
@@ -1477,11 +1545,13 @@ function stageIR(t, immediate) {
       b.conv[k].buffer = buf;
       b.wet[k].gain.cancelScheduledValues(now); b.wet[k].gain.setTargetAtTime(1, now, 0.03);
       if (b.active >= 0) { b.wet[b.active].gain.cancelScheduledValues(now); b.wet[b.active].gain.setTargetAtTime(0, now, 0.03); }
-      const first = b.active < 0;
+      const first = b.active < 0, newT60 = roomT60 == null || Math.abs(roomT60 - d.t60) > 0.005;
       b.active = k; roomT60 = d.t60;
       if (first) applyMix();
+      if (newT60 && !frozenGeom) renderStage();
       if (stageSel && stageSel.type === 'mic') renderCallout();
-    });
+      if (stageSel && stageSel.type === 'room') updateRoomRead();
+    }, 'stage|' + t.id);
   };
   clearTimeout(irTimers.get(t.id));
   if (immediate) go(); else irTimers.set(t.id, setTimeout(go, 90));
@@ -1498,7 +1568,12 @@ function geometryOf(t) {
   return { R, ang, delay: R / 343 * 1000, level: 20 * Math.log10(1 / Math.max(R, 0.05)) };
 }
 
+// While a wall is dragged the plan keeps its scale (frozenGeom), so the wall stays under the pointer;
+// it is fitted to the new size when the drag ends
+let frozenGeom = null;
+function makeGeom(g, ox, oy) { return { ...g, ox, oy, X: (x) => ox + x * g.s, Y: (y) => oy + y * g.s, x: (px) => (px - ox) / g.s, y: (py) => (py - oy) / g.s }; }
 function stageGeom() {
+  if (frozenGeom) return frozenGeom;
   const svg = $('#stage-svg'), r = svg.getBoundingClientRect(), S = song.stage.room;
   const wide = r.width >= 720;
   const panelW = stageSel && wide ? Math.min(430, Math.max(330, r.width * 0.4)) : 0;
@@ -1561,8 +1636,21 @@ function renderStage() {
   for (let y = 0.25; y < R.d; y += 0.25) o += `<line class="st-board" x1="${G.X(0)}" x2="${G.X(R.w)}" y1="${G.Y(y)}" y2="${G.Y(y)}"/>`;
   for (let x = 1; x < R.w; x++) o += `<line class="st-grid" x1="${G.X(x)}" x2="${G.X(x)}" y1="${G.Y(0)}" y2="${G.Y(R.d)}"/>`;
   for (let y = 1; y < R.d; y++) o += `<line class="st-grid" x1="${G.X(0)}" x2="${G.X(R.w)}" y1="${G.Y(y)}" y2="${G.Y(y)}"/>`;
-  o += `<rect class="st-wall" x="${G.X(0)}" y="${G.Y(0)}" width="${R.w * G.s}" height="${R.d * G.s}"/>`;
-  o += `<text class="st-dim" x="${G.X(0)}" y="${G.Y(R.d) + 16}">Room ${R.w} × ${R.d} m, ${R.h} m high${roomT60 ? ` · reverberation time ${roomT60.toFixed(2)} s` : ''}${S.on ? '' : ' · room off (direct mix)'}</text>`;
+  // the floor's material as a tint; each wall drawn in its material's colour, with a wide invisible
+  // strip to grab (drag to move the wall; a click opens the room), and handles at the corners
+  if (typeof R.surfaces.floor !== 'number') o += `<rect pointer-events="none" x="${G.X(0)}" y="${G.Y(0)}" width="${R.w * G.s}" height="${R.d * G.s}" fill="${surfaceColor(R.surfaces.floor)}" opacity=".13"/>`;
+  const roomSel = stageSel && stageSel.type === 'room';
+  const sides = { left: [0, 0, 0, R.d], right: [R.w, 0, R.w, R.d], top: [0, 0, R.w, 0], bottom: [0, R.d, R.w, R.d] };
+  for (const [side, [x1, y1, x2, y2]] of Object.entries(sides)) {
+    const on = roomSel && stageSel.surface === side, v = R.surfaces[side], label = SURFACES.find(([k]) => k === side)[1];
+    if (on) o += `<line pointer-events="none" x1="${G.X(x1)}" y1="${G.Y(y1)}" x2="${G.X(x2)}" y2="${G.Y(y2)}" stroke="#ffd24a" stroke-width="10" stroke-linecap="square" opacity=".75"/>`;
+    o += `<line class="st-side" pointer-events="none" x1="${G.X(x1)}" y1="${G.Y(y1)}" x2="${G.X(x2)}" y2="${G.Y(y2)}" stroke="${surfaceColor(v)}"/>`;
+    o += `<line class="st-grab ${side === 'left' || side === 'right' ? 'ew' : 'ns'}" data-kind="wall" data-side="${side}" x1="${G.X(x1)}" y1="${G.Y(y1)}" x2="${G.X(x2)}" y2="${G.Y(y2)}"><title>${label}: ${esc(surfaceName(v))}. Drag to move it; click for the room.</title></line>`;
+  }
+  for (const [cx, cy, sx, sy] of [[0, 0, 'left', 'top'], [R.w, 0, 'right', 'top'], [0, R.d, 'left', 'bottom'], [R.w, R.d, 'right', 'bottom']])
+    o += `<rect class="st-corner ${(sx === 'left') === (sy === 'top') ? 'nwse' : 'nesw'}" data-kind="corner" data-sides="${sx},${sy}" x="${G.X(cx) - 5}" y="${G.Y(cy) - 5}" width="10" height="10"><title>Drag to resize the room</title></rect>`;
+  const preset = ROOM_PRESETS[R.preset] ? ROOM_PRESETS[R.preset].name + ', ' : '';
+  o += `<text class="st-dim" data-kind="room" x="${G.X(0)}" y="${G.Y(R.d) + 18}">${esc(preset)}${+R.w.toFixed(1)} × ${+R.d.toFixed(1)} m, ${+R.h.toFixed(1)} m high${roomT60 ? ` · reverberation ${roomT60.toFixed(2)} s` : ''}${S.on ? '' : ' · room off (direct mix)'} <tspan class="st-link">Room…</tspan></text>`;
   // selected track: dashed ray from the microphone
   const sel = stageSel && stageSel.type === 'track' ? song.tracks.find((t) => t.id === stageSel.id) : null;
   if (sel) {
@@ -1609,7 +1697,12 @@ function renderStage() {
   // callout: the wedge from the selected thing to the panel, as two lines to the panel's near corners
   const co = $('#callout');
   if (stageSel) {
-    const px = stageSel.type === 'mic' ? mx : G.X(sel.pos.x), py = stageSel.type === 'mic' ? my : G.Y(sel.pos.y);
+    let px, py;
+    if (stageSel.type === 'mic') { px = mx; py = my; }
+    else if (stageSel.type === 'room') {
+      const mid = { left: [0, R.d / 2], right: [R.w, R.d / 2], top: [R.w / 2, 0], bottom: [R.w / 2, R.d] }[stageSel.surface] || [R.w / 2, R.d / 2];
+      px = G.X(mid[0]); py = G.Y(mid[1]);
+    } else { px = G.X(sel.pos.x); py = G.Y(sel.pos.y); }
     let L, T, Wd, Ht, c1, c2;
     if (G.wide) { Wd = G.panelW; L = G.W - Wd - 12; T = 12; Ht = G.H - 24; c1 = [L, T]; c2 = [L, T + Ht]; }
     else { L = 10; Wd = G.W - 20; Ht = G.panelH; T = G.H - Ht - 8; c1 = [L, T]; c2 = [L + Wd, T]; }
@@ -1645,8 +1738,11 @@ function sliderRow(label, min, max, step, value, fmt, oninput, onchange) {
 function renderCallout() {
   const top = $('#co-tooling'), bottom = $('#co-mods');
   top.innerHTML = ''; bottom.innerHTML = '';
+  $('#callout').classList.toggle('room', !!stageSel && stageSel.type === 'room');
   if (!stageSel || !engine.cat) return;
+  $('#co-top-title').textContent = stageSel.type === 'room' ? 'Room' : stageSel.type === 'mic' ? 'Recording' : 'DAW tooling';
   if (stageSel.type === 'mic') return renderMicCallout(top, bottom);
+  if (stageSel.type === 'room') return renderRoomCallout(top, bottom);
   const t = song.tracks.find((x) => x.id === stageSel.id);
   if (!t) { stageSel = null; renderStage(); return; }
   const info = engine.byId[t.inst];
@@ -1715,24 +1811,95 @@ function renderMicCallout(top, bottom) {
   const cl = el('label', null, 'Hear the room (off: dry tracks, panned)'); cl.htmlFor = 'co-room-on'; cl.style.minWidth = '0';
   cb.onchange = () => { setRoomOn(cb.checked); };
   sw.append(cb, cl); top.append(sw);
-  // room
-  const reshape = () => {
-    for (const t of song.tracks) { t.pos.x = clamp(t.pos.x, 0.4, R.w - 0.4); t.pos.y = clamp(t.pos.y, 0.4, R.d - 0.4); }
-    m.x = clamp(m.x, 0.4, R.w - 0.4); m.y = clamp(m.y, 0.4, R.d - 0.4);
-    renderStage(); stageAll(); updateRoomRead();
-  };
-  bottom.append(sliderRow('Width', 4, 30, 0.5, R.w, (v) => v.toFixed(1) + ' m', (v) => { R.w = v; reshape(); }, () => changed(false)));
-  bottom.append(sliderRow('Depth', 4, 30, 0.5, R.d, (v) => v.toFixed(1) + ' m', (v) => { R.d = v; reshape(); }, () => changed(false)));
-  bottom.append(sliderRow('Height', 2.5, 15, 0.5, R.h, (v) => v.toFixed(1) + ' m', (v) => { R.h = v; reshape(); }, () => changed(false)));
-  bottom.append(sliderRow('Walls', 0.05, 0.8, 0.01, R.alpha, (v) => (v < 0.15 ? 'live ' : v > 0.45 ? 'dead ' : '') + (100 * v).toFixed(0) + '% absorbed', (v) => { R.alpha = v; reshape(); }, () => changed(false)));
+  // the room: a summary here, everything in its own panel
+  $('#co-mod-title').textContent = 'Room';
   const read = el('div', 'co-read'); read.id = 'co-room-read'; bottom.append(read);
+  const go = el('button', 'sbtn', 'Room size and surfaces…'); go.onclick = () => selectOnStage({ type: 'room' });
+  bottom.append(go);
   updateRoomRead();
 }
+
+// Pushes everything on the floor back inside the room after it shrank
+function keepInRoom() {
+  const R = song.stage.room, m = song.stage.mic;
+  for (const t of song.tracks) { t.pos.x = clamp(t.pos.x, 0.4, R.w - 0.4); t.pos.y = clamp(t.pos.y, 0.4, R.d - 0.4); }
+  m.x = clamp(m.x, 0.4, R.w - 0.4); m.y = clamp(m.y, 0.4, R.d - 0.4);
+}
+function roomEdited() { song.stage.room.preset = 'custom'; const p = $('#co-preset'); if (p) p.value = 'custom'; }
+function applyPreset(key) {
+  const S = song.stage, R = S.room, n = presetRoom(key);
+  // the microphone keeps its place relative to the room; the players keep their places around it (the
+  // ensemble does not stretch with a bigger room), pushed inside if the room is smaller
+  const mx = S.mic.x * n.w / R.w, my = S.mic.y * n.d / R.d, dx = mx - S.mic.x, dy = my - S.mic.y;
+  for (const t of song.tracks) { t.pos.x += dx; t.pos.y += dy; }
+  S.mic.x = mx; S.mic.y = my;
+  S.room = n;
+  keepInRoom();
+  renderStage(); renderCallout(); stageAll(); changed(false);
+  status(`Room: ${ROOM_PRESETS[key].name}, ${n.w} × ${n.d} × ${n.h} m.`);
+}
+
+function renderRoomCallout(top, bottom) {
+  const R = song.stage.room;
+  $('#co-mod-title').textContent = 'Surfaces';
+  // presets
+  const row = el('div', 'co-row');
+  const lab = el('label', null, 'Preset'); const sel = el('select'); sel.id = 'co-preset'; lab.htmlFor = 'co-preset';
+  for (const [k, p] of Object.entries(ROOM_PRESETS)) { const op = el('option', null, p.name); op.value = k; sel.append(op); }
+  const cu = el('option', null, 'Custom'); cu.value = 'custom'; cu.disabled = true; sel.append(cu);
+  sel.value = R.preset;
+  sel.onchange = () => applyPreset(sel.value);
+  row.append(lab, sel); top.append(row);
+  // size
+  const resize = () => { keepInRoom(); roomEdited(); renderStage(); stageAll(); updateRoomRead(); };
+  for (const [key, label] of [['w', 'Width'], ['d', 'Depth'], ['h', 'Height']])
+    top.append(sliderRow(label, ROOM_MIN[key], ROOM_MAX[key], key === 'h' ? 0.1 : 0.5, R[key], (v) => v.toFixed(1) + ' m', (v) => { R[key] = v; resize(); }, () => changed(false)));
+  const read = el('div', 'co-read'); read.id = 'co-room-read'; top.append(read);
+  const chart = el('div', 'rt-chart'); chart.id = 'co-rt-chart'; top.append(chart);
+  // surfaces
+  for (const [key, label] of SURFACES) {
+    const r = el('div', 'co-row surf' + (stageSel.surface === key ? ' hot' : ''));
+    const l = el('label', null, label), sw = el('i', 'swatch'), sl = el('select');
+    sl.id = 'co-surf-' + key; l.htmlFor = sl.id;
+    sw.style.background = surfaceColor(R.surfaces[key]);
+    if (typeof R.surfaces[key] === 'number') { const op = el('option', null, surfaceName(R.surfaces[key])); op.value = 'flat'; sl.append(op); }
+    for (const [mk, m] of Object.entries(MATERIALS)) { const op = el('option', null, m.name); op.value = mk; sl.append(op); }
+    sl.value = typeof R.surfaces[key] === 'number' ? 'flat' : R.surfaces[key];
+    sl.onchange = () => {
+      R.surfaces[key] = sl.value; roomEdited();
+      sw.style.background = surfaceColor(sl.value);
+      stageSel = { type: 'room', surface: key };
+      for (const x of bottom.querySelectorAll('.surf')) x.classList.toggle('hot', x === r);
+      renderStage(); stageAll(); updateRoomRead(); changed(false);
+    };
+    sl.onfocus = () => { if (stageSel.surface !== key) { stageSel = { type: 'room', surface: key }; for (const x of bottom.querySelectorAll('.surf')) x.classList.toggle('hot', x === r); renderStage(); } };
+    const ab = el('span', 'surf-a'); ab.id = 'co-surf-a-' + key;
+    r.append(l, sw, sl, ab); bottom.append(r);
+  }
+  bottom.append(el('p', 'co-hint', 'Drag the walls or corners on the plan to resize the room; click a wall to pick its material. The percentages: energy absorbed at 125 Hz and at 2 kHz.'));
+  updateRoomRead();
+  if (stageSel.surface) { const f = $('#co-surf-' + stageSel.surface); if (f) f.scrollIntoView({ block: 'nearest' }); }
+}
+// The room's numbers: volume and reverberation time by octave (Eyring), as text and a small bar chart
 function updateRoomRead() {
-  const r = $('#co-room-read'); if (!r) return;
-  const R = song.stage.room, V = R.w * R.d * R.h, S = 2 * (R.w * R.d + R.w * R.h + R.d * R.h);
-  const ey = 0.161 * V / (-S * Math.log(1 - R.alpha));
-  r.textContent = `${V.toFixed(0)} m³ · reverberation ${ey.toFixed(2)} s`;
+  const R = song.stage.room, t = octaveT60(R), V = R.w * R.d * R.h;
+  const mean = (a, b) => (t[a] + t[b]) / 2, f = (x) => (x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2));
+  const r = $('#co-room-read');
+  if (r) { r.textContent = `${V.toFixed(0)} m³ · reverberation ${f(mean(2, 3))} s`; r.title = `Bass (125-250 Hz) ${f(mean(0, 1))} s, middle (500 Hz-1 kHz) ${f(mean(2, 3))} s, treble (2-4 kHz) ${f(mean(4, 5))} s`; }
+  const c = $('#co-rt-chart');
+  if (c) {
+    const top = Math.max(...t, 0.5);
+    c.innerHTML = '<em>Reverberation<br>by pitch</em>' + t.map((x, k) => `<div class="rt-bar" title="${OCTAVES[k]} Hz: ${x.toFixed(2)} s"><i>${f(x)}</i><b style="height:${(72 * x / top).toFixed(0)}%"></b><span>${OCTAVES[k] >= 1000 ? OCTAVES[k] / 1000 + 'k' : OCTAVES[k]}</span></div>`).join('');
+  }
+  // the size sliders follow a wall being dragged
+  for (const [key, id] of [['w', 'co-width'], ['d', 'co-depth'], ['h', 'co-height']]) {
+    const inp = document.getElementById(id);
+    if (inp && document.activeElement !== inp && +inp.value !== R[key]) { inp.value = R[key]; inp.nextSibling.textContent = R[key].toFixed(1) + ' m'; }
+  }
+  for (const [key] of SURFACES) {
+    const a = $('#co-surf-a-' + key);
+    if (a) { const v = absorptionOf(R.surfaces[key]); a.textContent = `${Math.round(100 * v[0])}–${Math.round(100 * v[4])}%`; a.title = 'Energy absorbed at ' + OCTAVES.map((o, k) => `${o} Hz ${Math.round(100 * v[k])}%`).join(', '); }
+  }
 }
 
 function setRoomOn(on) {
@@ -1752,10 +1919,12 @@ function setMainView(v) {
   document.querySelector('.arr-body').hidden = v !== 'arrange';
   $('#zoom-box').hidden = v !== 'arrange';
   for (const id of ['#btn-add-clip', '#btn-dup-clip', '#btn-del-clip']) $(id).hidden = v !== 'arrange';
+  $('#btn-room').hidden = v !== 'stage';
   if (v === 'stage') renderStage(); else renderArrange();
 }
 for (const b of document.querySelectorAll('.segb[data-main]')) b.onclick = () => setMainView(b.dataset.main);
 $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
+$('#btn-room').onclick = () => { if (mainView !== 'stage') setMainView('stage'); selectOnStage(stageSel && stageSel.type === 'room' ? null : { type: 'room' }); };
 
 // dragging on the floor plan
 {
@@ -1780,6 +1949,17 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
       if (!stageSel || stageSel.id !== t.id) selectOnStage({ type: 'track', id: t.id });
     } else if (kind === 'mic-rot') {
       drag = { kind, moved: false };
+    } else if (kind === 'wall' || kind === 'corner') {
+      // move one wall (or two, from a corner); everything else stays where it is on the plan
+      const sides = kind === 'wall' ? [e.target.dataset.side] : e.target.dataset.sides.split(',');
+      const R = song.stage.room, m = song.stage.mic;
+      drag = { kind: 'walls', sides, x0: G.x(px), y0: G.y(py), w0: R.w, d0: R.d, G0: G, moved: false,
+        pos: song.tracks.map((t) => ({ t, x: t.pos.x, y: t.pos.y })), mic: { x: m.x, y: m.y } };
+      if (kind === 'wall' && !(stageSel && stageSel.type === 'room' && stageSel.surface === sides[0])) selectOnStage({ type: 'room', surface: sides[0] });
+      else if (kind === 'corner' && !(stageSel && stageSel.type === 'room')) selectOnStage({ type: 'room' });
+    } else if (kind === 'room') {
+      svg.releasePointerCapture(e.pointerId);
+      selectOnStage({ type: 'room' });
     } else {
       const m = song.stage.mic;
       drag = { kind: 'mic', dx: G.x(px) - m.x, dy: G.y(py) - m.y, moved: false };
@@ -1800,6 +1980,25 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
     } else if (drag.kind === 'mic') {
       m.x = clamp(x - drag.dx, 0.4, R.w - 0.4); m.y = clamp(y - drag.dy, 0.4, R.d - 0.4);
       stageAll();
+    } else if (drag.kind === 'walls') {
+      // positions measured from the drag's start, in the start's (held) scale; half-metre steps
+      const G0 = drag.G0, wx = G0.x(e.clientX - r.left), wy = G0.y(e.clientY - r.top);
+      const snap = (v) => Math.round(v * 2) / 2;
+      let shiftX = 0, shiftY = 0, w = drag.w0, d = drag.d0;
+      for (const side of drag.sides) {
+        if (side === 'right') w = clamp(snap(drag.w0 + wx - drag.x0), ROOM_MIN.w, ROOM_MAX.w);
+        if (side === 'bottom') d = clamp(snap(drag.d0 + wy - drag.y0), ROOM_MIN.d, ROOM_MAX.d);
+        if (side === 'left') { w = clamp(snap(drag.w0 - (wx - drag.x0)), ROOM_MIN.w, ROOM_MAX.w); shiftX = drag.w0 - w; }
+        if (side === 'top') { d = clamp(snap(drag.d0 - (wy - drag.y0)), ROOM_MIN.d, ROOM_MAX.d); shiftY = drag.d0 - d; }
+      }
+      // moving the left or top wall moves the room's origin: coordinates shift, the plan does not
+      R.w = w; R.d = d;
+      for (const p of drag.pos) { p.t.pos.x = p.x - shiftX; p.t.pos.y = p.y - shiftY; }
+      m.x = drag.mic.x - shiftX; m.y = drag.mic.y - shiftY;
+      keepInRoom();
+      frozenGeom = makeGeom(G0, G0.ox + shiftX * G0.s, G0.oy + shiftY * G0.s);
+      roomEdited();
+      stageAll();
     } else {
       m.facing = Math.atan2(y - m.y, x - m.x);
       stageAll();
@@ -1807,7 +2006,12 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
     renderStage();
     if (stageSel) refreshReadout();
   });
-  const end = () => { if (drag && drag.moved) { changed(false); renderCallout(); } drag = null; };
+  const end = () => {
+    const walls = drag && drag.kind === 'walls';
+    frozenGeom = null;
+    if (drag && drag.moved) { changed(false); renderCallout(); if (walls) { renderStage(); status(`Room resized to ${song.stage.room.w} × ${song.stage.room.d} m.`); } }
+    drag = null;
+  };
   svg.addEventListener('pointerup', end);
   svg.addEventListener('pointercancel', end);
   new ResizeObserver(() => renderStage()).observe(svg);
@@ -1832,6 +2036,7 @@ $('#room-on').onchange = (e) => setRoomOn(e.target.checked);
 }
 function refreshReadout() {
   if (!stageSel) return;
+  if (stageSel.type === 'room') { updateRoomRead(); return; }
   if (stageSel.type === 'mic') {
     const f = document.getElementById('co-facing');
     if (f) { const v = Math.round(((song.stage.mic.facing * 180 / Math.PI) % 360 + 540) % 360 - 180); f.value = v; f.nextSibling.textContent = v + '°'; }
@@ -1939,6 +2144,7 @@ function loadSong(next) {
   buses.clear();
   song = next;
   if (!song.stage) song.stage = defaultStage();
+  fixStage(song.stage);
   if (!song.tracks || !song.tracks.length) song.tracks = emptySong().tracks;
   uid = 1 + Math.max(uid, ...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)]));
   for (const t of song.tracks) {
@@ -2095,7 +2301,7 @@ async function renderedNotes(tracks) {
 }
 const roomIR = (t) => new Promise((done) => {
   const S = song.stage, r = S.room, m = S.mic;
-  engine.room({ lx: r.w, ly: r.d, lz: r.h, alpha: r.alpha, sx: t.pos.x, sy: t.pos.y, sz: SRC_Z, mx: m.x, my: m.y, mz: MIC_Z, facing: m.facing,
+  engine.room({ lx: r.w, ly: r.d, lz: r.h, walls: wallsOf(r), sx: t.pos.x, sy: t.pos.y, sz: SRC_Z, mx: m.x, my: m.y, mz: MIC_Z, facing: m.facing,
     kind: m.kind, seed: t.id, inst: engine.byId[t.inst].index, yaw: t.facing ?? 0 }, (d) => done(d));
 });
 // tracks: which to include (mute and solo as in playback, or one track for a stem); master: with the compressor
@@ -2344,6 +2550,7 @@ async function boot() {
     t.params = Array.isArray(t.params) ? d.map((v, k) => (k < t.params.length ? t.params[k] : v)) : d;
   }
   if (!song.stage) song.stage = defaultStage();
+  fixStage(song.stage);
   song.tracks.forEach((t, i) => { if (!t.pos) t.pos = arcPosition(song.stage, i, song.tracks.length); if (t.facing == null) t.facing = faceMic(song.stage, t.pos); });
   $('#room-on').checked = song.stage.on;
   selTrack = 0; selClip = song.tracks[0].clips[0] ? song.tracks[0].clips[0].id : null; selInst = song.tracks[0].inst;

@@ -48,12 +48,18 @@ EXPORT(daw_left) float* daw_left() { return last.left.data(); }
 EXPORT(daw_right) float* daw_right() { return last.right.data(); }
 EXPORT(daw_rate) double daw_rate() { return daw::RATE; }
 
-// Room impulse response (see studio.hpp). Returns frames; data at daw_room_left / daw_room_right; the
-// room's T60 at daw_room_t60.
-namespace { daw::RoomResponse room; std::vector<double> pattern_data; }
-EXPORT(daw_room) int daw_room(double lx, double ly, double lz, double alpha, double sx, double sy, double sz, double mx, double my,
+// Room impulse response (see studio.hpp). The walls first go into daw_walls(): 6 surfaces x 6 octaves,
+// surface by surface. Returns frames; data at daw_room_left / daw_room_right; the room's mid-frequency
+// T60 at daw_room_t60.
+namespace { daw::RoomResponse room; std::vector<double> pattern_data; double walls[daw::SURFACES * daw::OCTAVES]; }
+EXPORT(daw_walls) double* daw_walls() { return walls; }
+EXPORT(daw_room) int daw_room(double lx, double ly, double lz, double sx, double sy, double sz, double mx, double my,
                               double mz, double facing, int kind, unsigned seed, int instrument, double yaw) {
-	room = daw::room_response({ lx, ly, lz, alpha, sx, sy, sz, mx, my, mz, facing, kind, seed, instrument, yaw });
+	daw::RoomRequest q{ lx, ly, lz, {}, sx, sy, sz, mx, my, mz, facing, kind, seed, instrument, yaw };
+	for (int s = 0; s < daw::SURFACES; ++s)
+		for (int o = 0; o < daw::OCTAVES; ++o) q.walls[std::size_t(s)][std::size_t(o)] = walls[s * daw::OCTAVES + o];
+	if (instrument < 0 || std::size_t(instrument) >= daw::catalogue().size()) return 0;
+	room = daw::room_response(q);
 	return int(room.left.size());
 }
 EXPORT(daw_room_left) float* daw_room_left() { return room.left.data(); }

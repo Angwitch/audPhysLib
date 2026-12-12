@@ -43,7 +43,8 @@ async function handle(m) {
       postMessage({ type: 'done', id: m.id, L, R, ms: performance.now() - t0 }, [L.buffer, R.buffer]);
     } else if (m.type === 'room') {
       const r = m.room;
-      const frames = ex.daw_room(r.lx, r.ly, r.lz, r.alpha, r.sx, r.sy, r.sz, r.mx, r.my, r.mz, r.facing, r.kind, r.seed, r.inst, r.yaw);
+      new Float64Array(mem.buffer, ex.daw_walls(), 36).set(r.walls);
+      const frames = ex.daw_room(r.lx, r.ly, r.lz, r.sx, r.sy, r.sz, r.mx, r.my, r.mz, r.facing, r.kind, r.seed, r.inst, r.yaw);
       const L = new Float32Array(mem.buffer, ex.daw_room_left(), frames).slice();
       const R = new Float32Array(mem.buffer, ex.daw_room_right(), frames).slice();
       postMessage({ type: 'room', id: m.id, L, R, t60: ex.daw_room_t60() }, [L.buffer, R.buffer]);

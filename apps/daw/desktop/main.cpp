@@ -50,7 +50,7 @@ const char* SELF_TEST = R"JS(
     return back === 'saved' && !('audphys-self-test' in (await window.audphysStoreLoad()));
   };
   // a room response through the engine pool
-  const room = (e) => new Promise((done) => e.room({ lx: 12, ly: 9, lz: 5, alpha: 0.28, sx: 4, sy: 4, sz: 1.1, mx: 6, my: 6.4, mz: 1.6,
+  const room = (e) => new Promise((done) => e.room({ lx: 12, ly: 9, lz: 5, walls: Array(36).fill(0.28), sx: 4, sy: 4, sz: 1.1, mx: 6, my: 6.4, mz: 1.6,
     facing: -1.57, kind: 0, seed: 1, inst: 6, yaw: 0.5 }, (d) => done(d && d.L ? d.L.length : 0)));
   const poll = async () => {
     const s = window.audphysStudio, e = s && s.engine;

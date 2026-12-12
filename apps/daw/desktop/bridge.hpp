@@ -8,7 +8,7 @@
 //   audphysCatalogue()                                     -> the instruments (daw::catalogue_json)
 //   audphysThreads()                                       -> how many notes render at once
 //   audphysRender(inst, note, vel, hold, params, curve)    -> {"L": b64, "R": b64, "ms": ...}
-//   audphysRoom(lx, ly, lz, alpha, sx, sy, sz, mx, my, mz, facing, kind, seed, inst, yaw)
+//   audphysRoom(lx, ly, lz, walls, sx, sy, sz, mx, my, mz, facing, kind, seed, inst, yaw)   walls: 36 numbers
 //                                                          -> {"L": b64, "R": b64, "t60": ...}
 //   audphysPattern(inst, elevation)                        -> {"data": [4 x 72 gains], "summary": "..."}
 //   audphysStoreLoad()                                     -> {"<key>": "<text>", ...}

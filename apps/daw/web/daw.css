@@ -307,3 +307,36 @@ button,select,input{font:inherit;color:inherit}
 .fm-sep{border-top:1px solid #45494f;margin:4px 2px 2px;padding:3px 8px 1px;font-size:11px;color:#8c929a;text-transform:uppercase;letter-spacing:.05em}
 .fm-sep:empty{padding:0;margin:4px 2px}
 .fm-none{padding:4px 10px;font-size:12px;color:#888}
+
+/* Room: walls by material, grab strips, corner handles, the Room panel */
+.st-side{stroke-width:5;stroke-linecap:square}
+.st-grab{stroke:transparent;stroke-width:16}
+.st-grab.ew{cursor:ew-resize}
+.st-grab.ns{cursor:ns-resize}
+.st-grab:hover{stroke:#ffd24a40}
+.st-corner{fill:#d9dce1;stroke:#000;stroke-width:1}
+.st-corner.nwse{cursor:nwse-resize}
+.st-corner.nesw{cursor:nesw-resize}
+.st-corner:hover{fill:#ffd24a}
+.st-dim[data-kind="room"]{cursor:pointer}
+.st-link{fill:#9cc3ff;text-decoration:underline}
+#callout .co-hint{margin:6px 0 0;font-size:11px;color:#9aa0a8}
+.rt-chart{display:flex;align-items:flex-end;gap:6px;height:40px;margin:14px 0 16px;padding:0 2px 0 74px;position:relative;border-bottom:1px solid #565a61}
+.rt-chart em{position:absolute;left:0;bottom:2px;font-size:11px;line-height:1.25;color:#9aa0a8;font-style:normal}
+.rt-bar i{font-size:9px;line-height:11px;font-style:normal;color:#c8ccd2;white-space:nowrap}
+.rt-bar{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative}
+.rt-bar b{max-height:100%}
+.rt-bar b{display:block;width:70%;background:linear-gradient(#9cc3ff,#4a6fa5);border-radius:2px 2px 0 0;min-height:2px}
+.rt-bar span{position:absolute;bottom:-15px;font-size:10px;color:#9aa0a8}
+#co-mods .surf{gap:6px}
+#co-mods .surf label{min-width:84px}
+#co-mods .surf select{flex:1;min-width:0}
+#co-mods .surf .swatch{width:14px;height:14px;border:1px solid #000;border-radius:2px;flex:none}
+#co-mods .surf .surf-a{font-size:11px;color:#9aa0a8;min-width:52px;text-align:right}
+#co-mods .surf.hot{background:#ffd24a1f;outline:1px solid #ffd24a80;border-radius:3px}
+#callout.room{overflow-y:auto}
+#callout.room section{flex:none;overflow:visible}
+#callout.room .co-bottom{flex:1 0 auto}
+#co-mods .surf{flex-wrap:nowrap}
+#callout.room .co-row{margin:3px 0}
+#callout.room .co-read{margin:4px 0}

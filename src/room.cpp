@@ -33,6 +33,30 @@ double eyring_t60(const Shoebox& r, const Air& air) {
 	return 24.0 * std::log(10.0) / air.get_c() * r.volume() / (-r.surface() * std::log(1.0 - std::min(r.mean_absorption(), 0.999999)));
 }
 
+std::size_t Absorption::band_of(double f) const {
+	return std::size_t(std::upper_bound(edges.begin(), edges.end(), f) - edges.begin());
+}
+
+Absorption Absorption::flat(const Shoebox& room) { return { {}, { room.absorption } }; }
+
+namespace {
+void check(const Absorption& w) {
+	if (w.bands.size() != w.edges.size() + 1) throw std::invalid_argument("room: Absorption needs one entry per band (edges + 1)");
+	for (std::size_t i = 0; i < w.edges.size(); ++i)
+		if (!(w.edges[i] > 0.0) || (i > 0 && !(w.edges[i] > w.edges[i - 1]))) throw std::invalid_argument("room: band edges must be positive and ascending");
+	for (const auto& b : w.bands)
+		for (double a : b) if (!(a >= 0.0 && a <= 1.0)) throw std::invalid_argument("room: absorption must be in [0, 1]");
+}
+Shoebox with(const Shoebox& room, const std::array<double, 6>& absorption) { return { room.lx, room.ly, room.lz, absorption }; }
+}
+
+std::vector<double> eyring_t60(const Shoebox& room, const Absorption& walls, const Air& air) {
+	check(walls);
+	std::vector<double> t;
+	for (const auto& b : walls.bands) t.push_back(eyring_t60(with(room, b), air));
+	return t;
+}
+
 namespace {
 // One band's response: every image weighted by gain(direction leaving the source, in its own frame).
 Response band_response(const Shoebox& room, const Pose& pose, const std::function<double(const Point&)>& emit,
@@ -170,24 +194,35 @@ Response impulse_response(const Shoebox& room, const Point& s, const std::vector
 	return band_response(room, Pose{ s }, [](const Point&) { return 1.0; }, caps, rate, length, tail_from, max_order, seed, air);
 }
 
-Response impulse_response(const Shoebox& room, const Pose& pose, const Directivity& dir, const std::vector<Capsule>& caps,
-                          double rate, double length, double tail_from, int max_order, unsigned seed, const Air& air) {
-	const std::size_t B = dir.bands();
-	if (B == 1) return band_response(room, pose, [&](const Point& d) { return dir.gain(0, dir.centre(0), d); }, caps, rate, length, tail_from, max_order, seed, air);
+namespace {
+// The response built in bands: band b uses room_of(b) and the source gains emit_of(b) (a function of the
+// direction), its images and tail filtered to the band, and the bands summed. The filters are
+// complementary (low-pass at the first edge, differences of low-passes between, the rest above the last):
+// they add up to exactly the original when every band is the same.
+Response banded(const std::vector<double>& edges, const std::function<Shoebox(std::size_t)>& room_of,
+                const std::function<std::function<double(const Point&)>(std::size_t)>& emit_of, const Pose& pose,
+                const std::vector<Capsule>& caps, double rate, double length, double tail_from, int max_order, unsigned seed,
+                const Air& air) {
+	const std::size_t B = edges.size() + 1;
+	if (B == 1) {
+		Response r = band_response(room_of(0), pose, emit_of(0), caps, rate, length, tail_from, max_order, seed, air);
+		r.band_t60 = { r.t60 };
+		return r;
+	}
 	const int M = 256;
-	// complementary bands: L(e1), L(e2) - L(e1), ..., delta - L(e_last)
 	std::vector<std::vector<double>> lp;
-	for (double e : dir.edges) lp.push_back(lowpass(e, rate, M));
+	for (double e : edges) lp.push_back(lowpass(e, rate, M));
 	Response out;
+	out.band_edges = edges;
 	for (std::size_t b = 0; b < B; ++b) {
 		std::vector<double> fb(std::size_t(2 * M + 1), 0.0);
 		if (b == B - 1) fb[std::size_t(M)] = 1.0;
 		if (b < B - 1) for (std::size_t i = 0; i < fb.size(); ++i) fb[i] += lp[b][i];
 		if (b > 0) for (std::size_t i = 0; i < fb.size(); ++i) fb[i] -= lp[b - 1][i];
-		const double fc = dir.centre(b);
-		const Response r = band_response(room, pose, [&](const Point& d) { return dir.gain(b, fc, d); }, caps, rate, length, tail_from,
-		                                 max_order, seed, air);  // same seed: the same tail noise in every band
+		const Response r = band_response(room_of(b), pose, emit_of(b), caps, rate, length, tail_from, max_order, seed,
+		                                 air);  // same seed: the same tail noise in every band
 		if (b == 0) { out.channels.assign(r.channels.size(), std::vector<float>(r.channels[0].size(), 0.0f)); out.images = r.images; out.t60 = r.t60; }
+		out.band_t60.push_back(r.t60);
 		for (std::size_t k = 0; k < r.channels.size(); ++k) {
 			std::vector<double> x(r.channels[k].begin(), r.channels[k].end());
 			const auto y = fourier::convolve(x, fb);
@@ -195,6 +230,45 @@ Response impulse_response(const Shoebox& room, const Pose& pose, const Directivi
 		}
 	}
 	return out;
+}
+
+// Geometric centre of band b of `edges`: half the first edge below it, twice the last above it
+double centre_of(const std::vector<double>& edges, std::size_t b) {
+	if (edges.empty()) return 1000.0;
+	if (b == 0) return 0.5 * edges.front();
+	if (b >= edges.size()) return 2.0 * edges.back();
+	return std::sqrt(edges[b - 1] * edges[b]);
+}
+}
+
+Response impulse_response(const Shoebox& room, const Pose& pose, const Directivity& dir, const std::vector<Capsule>& caps,
+                          double rate, double length, double tail_from, int max_order, unsigned seed, const Air& air) {
+	Response r = banded(dir.edges, [&](std::size_t) { return room; },
+	                    [&](std::size_t b) { return std::function<double(const Point&)>([&dir, b, fc = dir.centre(b)](const Point& d) { return dir.gain(b, fc, d); }); },
+	                    pose, caps, rate, length, tail_from, max_order, seed, air);
+	r.band_edges.clear();  // one room in every band: the bands are the directivity's, not the room's
+	r.band_t60.clear();
+	return r;
+}
+
+Response impulse_response(const Shoebox& room, const Absorption& walls, const Pose& pose, const Directivity& dir,
+                          const std::vector<Capsule>& caps, double rate, double length, double tail_from, int max_order,
+                          unsigned seed, const Air& air) {
+	check(walls);
+	std::vector<double> edges = walls.edges;
+	edges.insert(edges.end(), dir.edges.begin(), dir.edges.end());
+	std::sort(edges.begin(), edges.end());
+	edges.erase(std::unique(edges.begin(), edges.end(), [](double a, double b) { return std::abs(a - b) <= 1e-9 * b; }), edges.end());
+	auto band_in = [](const std::vector<double>& e, double f) { return std::size_t(std::upper_bound(e.begin(), e.end(), f) - e.begin()); };
+	Response r = banded(edges, [&](std::size_t b) { return with(room, walls.bands[walls.band_of(centre_of(edges, b))]); },
+	                    [&](std::size_t b) {
+		                    const double fc = centre_of(edges, b);
+		                    const std::size_t db = band_in(dir.edges, fc);
+		                    return std::function<double(const Point&)>([&dir, db, fc](const Point& d) { return dir.gain(db, fc, d); });
+	                    },
+	                    pose, caps, rate, length, tail_from, max_order, seed, air);
+	if (!edges.empty()) r.t60 = r.band_t60[band_in(edges, 707.0)];
+	return r;
 }
 
 // ---- Directivity ------------------------------------------------------------------------------------

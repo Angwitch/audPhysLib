@@ -128,6 +128,94 @@ TEST(room_floor_reflection) {
 	CHECK_NEAR(size_near(R2) / size_near(R1), 0.8 * R1 / R2, 1e-2);
 }
 
+// ---- walls that absorb differently by frequency ----
+
+namespace {
+// The response kept to one frequency range: a linear-phase band-pass (difference of two Blackman-windowed
+// sinc low-passes, stop band below -70 dB), so that the band's decay is not masked by leakage
+std::vector<float> band_only(const std::vector<float>& y, double lo, double hi) {
+	const int M = 1024;
+	auto lp = [&](double fc) {
+		std::vector<double> h(2 * M + 1);
+		const double w = 2.0 * fc / RATE;
+		for (int n = -M; n <= M; ++n) {
+			const double t = double(n + M) / (2 * M), x = std::numbers::pi * n;
+			h[std::size_t(n + M)] = (n == 0 ? w : std::sin(w * x) / x) * (0.42 - 0.5 * std::cos(2 * std::numbers::pi * t) + 0.08 * std::cos(4 * std::numbers::pi * t));
+		}
+		return h;
+	};
+	auto h = lp(hi);
+	const auto l = lp(lo);
+	for (std::size_t i = 0; i < h.size(); ++i) h[i] -= l[i];
+	const auto z = fourier::convolve(std::vector<double>(y.begin(), y.end()), h);
+	return std::vector<float>(z.begin() + M, z.begin() + M + long(y.size()));
+}
+}
+
+TEST(room_flat_absorption_is_the_plain_shoebox) {
+	// one band of walls: exactly the response with the Shoebox's own absorption
+	const Shoebox r{ 7, 5, 3, { 0.1, 0.3, 0.2, 0.05, 0.4, 0.15 } };
+	const Pose src{ { 1.5, 2.0, 1.1 }, 0.4, 0.1 };
+	const std::vector<Capsule> mic{ { { 5.0, 3.5, 1.6 }, { 1, 0, 0 }, 0.5 } };
+	const auto a = impulse_response(r, src, piston(0.15), mic, RATE, 0.4, 0.15);
+	const auto b = impulse_response(r, Absorption::flat(r), src, piston(0.15), mic, RATE, 0.4, 0.15);
+	CHECK(a.channels[0] == b.channels[0]);
+	CHECK(a.t60 == b.t60);
+	CHECK(b.band_edges.size() == 3 && b.band_t60.size() == 4);
+	// several bands that all hold the same walls: the same response, up to rounding in the band filters.
+	// (With a source whose gain changes inside a band, like a piston, the finer bands sample it more
+	// finely and the responses differ; this one's gain depends on the band alone.)
+	const Directivity stepped{ { 500, 2000, 8000 }, [](std::size_t b, double, const Point& d) { return 1.0 + 0.3 * double(b) * d.x; } };
+	const auto a2 = impulse_response(r, src, stepped, mic, RATE, 0.4, 0.15);
+	const Absorption same{ { 250, 1000, 4000 }, { r.absorption, r.absorption, r.absorption, r.absorption } };
+	const auto c = impulse_response(r, same, src, stepped, mic, RATE, 0.4, 0.15);
+	CHECK(c.band_edges == (std::vector<double>{ 250, 500, 1000, 2000, 4000, 8000 }));
+	double worst = 0, top = 0;
+	for (std::size_t i = 0; i < a2.channels[0].size(); ++i) {
+		worst = std::max(worst, double(std::abs(a2.channels[0][i] - c.channels[0][i])));
+		top = std::max(top, double(std::abs(a2.channels[0][i])));
+	}
+	CHECK_ABS(worst / top, 0.0, 1e-5);
+}
+
+TEST(room_banded_walls_ring_at_each_bands_time) {
+	// hard below 1 kHz, soft above (like a room hung with curtains): the bass rings on, the treble dies
+	const Shoebox size{ 8, 6, 4, {} };
+	const Absorption walls{ { 1000 }, { { 0.08, 0.08, 0.08, 0.08, 0.08, 0.08 }, { 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 } } };
+	const auto t = eyring_t60(size, walls);
+	CHECK(t.size() == 2);
+	CHECK_NEAR(t[0], eyring_t60(uniform(8, 6, 4, 0.08)), 1e-12);
+	CHECK_NEAR(t[1], eyring_t60(uniform(8, 6, 4, 0.5)), 1e-12);
+	const Pose src{ { 2.1, 1.7, 1.3 } };
+	const auto ir = impulse_response(size, walls, src, Directivity::omni(), { { { 5.6, 4.1, 1.7 }, { 1, 0, 0 }, 0.0 } }, RATE, 2.5, 0.2);
+	CHECK(ir.band_t60.size() == 2);
+	CHECK_NEAR(ir.t60, t[0], 1e-12);  // 707 Hz is in the lower band
+	const double low = schroeder_t60(band_only(ir.channels[0], 125, 700)), high = schroeder_t60(band_only(ir.channels[0], 1500, 8000));
+	// each band rings like a room with that band's walls everywhere
+	const auto hard = impulse_response(uniform(8, 6, 4, 0.08), src.position, { { { 5.6, 4.1, 1.7 }, { 1, 0, 0 }, 0.0 } }, RATE, 2.5, 0.2);
+	const auto soft = impulse_response(uniform(8, 6, 4, 0.5), src.position, { { { 5.6, 4.1, 1.7 }, { 1, 0, 0 }, 0.0 } }, RATE, 2.5, 0.2);
+	const double low_ref = schroeder_t60(band_only(hard.channels[0], 125, 700)), high_ref = schroeder_t60(band_only(soft.channels[0], 1500, 8000));
+	CHECK_NEAR(low, low_ref, 0.03);
+	CHECK_NEAR(high, high_ref, 0.03);
+	// the long one is mostly diffuse tail, at Eyring's time; the short one dies within the mirror images,
+	// which decay a little more slowly than Eyring (room_decay_matches_reverberation_formulas)
+	CHECK_NEAR(low, t[0], 0.12);
+	CHECK(high < 0.2 * low);
+	printf("    below 1 kHz T60 %.3f (hard room %.3f, Eyring %.3f), above %.3f (soft room %.3f, Eyring %.3f)\n", low, low_ref, t[0],
+	       high, high_ref, t[1]);
+}
+
+TEST(room_banded_walls_are_checked) {
+	const Shoebox size{ 5, 4, 3, {} };
+	bool count = false, order = false, range = false;
+	try { eyring_t60(size, Absorption{ { 500 }, { { 0.1, 0.1, 0.1, 0.1, 0.1, 0.1 } } }); } catch (const std::invalid_argument&) { count = true; }
+	try { eyring_t60(size, Absorption{ { 900, 300 }, std::vector<std::array<double, 6>>(3, { 0.1, 0.1, 0.1, 0.1, 0.1, 0.1 }) }); } catch (const std::invalid_argument&) { order = true; }
+	try { eyring_t60(size, Absorption{ {}, { { 0.1, 0.1, 1.2, 0.1, 0.1, 0.1 } } }); } catch (const std::invalid_argument&) { range = true; }
+	CHECK(count && order && range);
+	const Absorption w{ { 250, 1000 }, std::vector<std::array<double, 6>>(3) };
+	CHECK(w.band_of(100) == 0 && w.band_of(250) == 1 && w.band_of(999) == 1 && w.band_of(5000) == 2);
+}
+
 // ---- directivity ----
 
 TEST(room_directivity_bands_sum_to_the_plain_response) {

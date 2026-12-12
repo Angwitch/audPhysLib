@@ -256,9 +256,14 @@ std::string render(const std::string& req) {
 }
 
 std::string room(const std::string& req) {
+	// [lx, ly, lz, walls (36 numbers: 6 surfaces x 6 octaves), sx, sy, sz, mx, my, mz, facing, kind, seed, instrument, yaw]
 	const Value a = parse(req);
-	const daw::RoomRequest q{ a.num(0), a.num(1), a.num(2), a.num(3), a.num(4), a.num(5), a.num(6), a.num(7), a.num(8), a.num(9),
-	                          a.num(10), int(a.num(11)), unsigned(a.num(12)), int(a.num(13)), a.num(14) };
+	daw::RoomRequest q{ a.num(0), a.num(1), a.num(2), {}, a.num(4), a.num(5), a.num(6), a.num(7), a.num(8), a.num(9),
+	                    a.num(10), int(a.num(11)), unsigned(a.num(12)), int(a.num(13)), a.num(14) };
+	const std::vector<double> w = a.at(3).numbers();
+	if (w.size() != std::size_t(daw::SURFACES * daw::OCTAVES)) throw std::runtime_error("bridge: walls need 36 numbers");
+	for (int s = 0; s < daw::SURFACES; ++s)
+		for (int o = 0; o < daw::OCTAVES; ++o) q.walls[std::size_t(s)][std::size_t(o)] = w[std::size_t(s * daw::OCTAVES + o)];
 	if (q.instrument < 0 || std::size_t(q.instrument) >= daw::catalogue().size()) throw std::runtime_error("bridge: no such instrument");
 	const daw::RoomResponse r = daw::room_response(q);
 	return "{\"L\":\"" + floats(r.left) + "\",\"R\":\"" + floats(r.right) + "\",\"t60\":" + std::to_string(r.t60) + "}";

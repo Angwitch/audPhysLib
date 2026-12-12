@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <tuple>
+#include <vector>
 
 using namespace audphys;
 using namespace audphys::plates;
@@ -109,4 +111,43 @@ TEST(elliptical_plate_reduces_to_circle) {
 	const double ellipse = EllipticalPlate(steel, a, a).frequency();
 	CHECK_NEAR(ellipse, 2.0 * PI * 0.4694 * steel.long_wave_speed() * 0.002 / (a * a), 0.015);
 	CHECK(EllipticalPlate(steel, a, 0.5 * a).frequency() > ellipse);
+}
+
+TEST(simply_supported_plate_modes_sum_to_its_greens_function) {
+	const double a = 0.1, nu = steel.get_poisson(), D = steel.bending_stiffness();
+	const CircularPlate p(steel, a, BoundaryCondition::SimplySupported);
+	const auto model = modal_model(p, p.frequency(0, 1) * 600.0, 0.0);
+	CHECK(model.has_static_compliance());
+	CHECK_NEAR(model.static_compliance({}, {}), a * a / (16.0 * PI * D) * (3.0 + nu) / (1.0 + nu), 1e-12);
+	CHECK_NEAR(model.static_compliance({ 0.03, 0.01 }, { -0.05, 0.04 }), model.static_compliance({ -0.05, 0.04 }, { 0.03, 0.01 }), 1e-12);
+	for (auto [px, qx, qy] : { std::tuple{ 0.0, 0.0, 0.0 }, std::tuple{ 0.03, 0.05, 0.02 }, std::tuple{ 0.07, -0.02, 0.06 }, std::tuple{ 0.09, 0.088, 0.01 } }) {
+		const Point P{ px, 0.0 }, Q{ qx, qy };
+		double sum = 0.0;
+		for (std::size_t n = 0; n < model.count(); ++n)
+			sum += model.shape(n, P) * model.shape(n, Q) / (model.modal_mass(n) * model.omega(n) * model.omega(n));
+		CHECK_NEAR(sum, model.static_compliance(P, Q), 3e-3);
+	}
+}
+
+TEST(rectangular_plate_static_compliance_matches_double_series) {
+	const double lx = 0.5, ly = 0.2;
+	const RectangularPlate pl(steel, lx, ly);
+	const auto model = modal_model(pl, pl.frequency(2, 2), 0.0);
+	const double mm = 7700.0 * 0.002 * lx * ly / 4.0;
+	for (auto [px, py, qx, qy] : { std::tuple{ 0.2, 0.3, 0.7, 0.6 }, std::tuple{ 0.33, 0.33, 0.33, 0.34 }, std::tuple{ 0.02, 0.5, 0.98, 0.5 } }) {
+		const Point P{ px * lx, py * ly }, Q{ qx * lx, qy * ly };
+		const int N = 1500;
+		std::vector<double> sx(N + 1), sy(N + 1);
+		for (int k = 1; k <= N; ++k) {
+			sx[std::size_t(k)] = std::sin(k * PI * P.x / lx) * std::sin(k * PI * Q.x / lx);
+			sy[std::size_t(k)] = std::sin(k * PI * P.y / ly) * std::sin(k * PI * Q.y / ly);
+		}
+		double ref = 0.0;
+		for (int m = 1; m <= N; ++m)
+			for (int n = 1; n <= N; ++n) {
+				const double w = pl.frequency(std::size_t(m), std::size_t(n));
+				ref += sx[std::size_t(m)] * sy[std::size_t(n)] / (mm * w * w);
+			}
+		CHECK_NEAR(model.static_compliance(P, Q), ref, 1e-5);
+	}
 }

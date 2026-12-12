@@ -64,6 +64,13 @@ void rows(BoundaryCondition bc, const EdgeValues& j, const EdgeValues& i, double
 	}
 }
 
+double clamped_disc_green(double a, double D, const Point& p, const Point& q) {
+	const std::complex<double> z(p.x / a, p.y / a), s(q.x / a, q.y / a);
+	const double d2 = std::norm(z - s), e2 = std::norm(1.0 - z * std::conj(s));
+	const double logterm = d2 > 0.0 ? d2 * std::log(d2 / e2) : 0.0;
+	return a * a / (16.0 * PI * D) * (logterm + (1.0 - std::norm(z)) * (1.0 - std::norm(s)));
+}
+
 } // namespace
 
 double CircularPlate::frequency_equation(std::size_t m, double k) const {
@@ -124,8 +131,8 @@ ModalModel modal_model(const CircularPlate& plate, double omega_max, double eta)
 	std::vector<Mode> list;
 	std::vector<double> w, al, mass;
 	for (std::size_t m = 0;; ++m) {
-		const std::vector<double> ls = plate.lambdas(m, lambda_max);
 		if (double(m) > lambda_max + 4.0) break;  // the first root of order m lies above m
+		const std::vector<double> ls = plate.lambdas(m, lambda_max);
 		if (ls.empty()) continue;
 		for (double l : ls) {
 			// rho h integral W^2 dA = rho h a^2 (pi, or 2 pi for m = 0) integral_0^1 W(rho a)^2 rho d rho
@@ -156,11 +163,24 @@ ModalModel modal_model(const CircularPlate& plate, double omega_max, double eta)
 		//     G = a^2 / (16 pi D) [ |z - q|^2 ln(|z - q|^2 / |1 - z conj(q)|^2) + (1 - |z|^2)(1 - |q|^2) ]
 		// (at the centre, a^2 / 16 pi D: the textbook clamped-plate point-load deflection)
 		const double D = plate.material().bending_stiffness();
-		model.set_static_compliance([a, D](const Point& p, const Point& q) {
-			const std::complex<double> z(p.x / a, p.y / a), s(q.x / a, q.y / a);
-			const double d2 = std::norm(z - s), e2 = std::norm(1.0 - z * std::conj(s));
-			const double logterm = d2 > 0.0 ? d2 * std::log(d2 / e2) : 0.0;
-			return a * a / (16.0 * PI * D) * (logterm + (1.0 - std::norm(z)) * (1.0 - std::norm(s)));
+		model.set_static_compliance([a, D](const Point& p, const Point& q) { return clamped_disc_green(a, D, p, q); });
+	} else if (plate.get_bc() == BoundaryCondition::SimplySupported) {
+		// The clamped G plus the biharmonic correction that frees the edge's slope and cancels its bending
+		// moment. Clamped G has W_rr = 4 A (1 - |q|^2)^2 / |z - q|^2 on the edge (A = a^2 / 16 pi D), whose
+		// Fourier series in the angle is the Poisson kernel; each harmonic is cancelled by
+		// c_k (r^k - r^(k+2)) cos k(theta - theta_q), which keeps W = 0 on the edge. With t = z conj(q),
+		//     G_ss = G_c + 4 A (1 - |z|^2)(1 - |q|^2) [ 1 / (2 (1 + v)) + Re sum_{k>=1} t^k / (2k + 1 + v) ]
+		// (at the centre: A (3 + v) / (1 + v), Timoshenko & Woinowsky-Krieger's simply supported value)
+		const double D = plate.material().bending_stiffness(), nu = plate.material().get_poisson();
+		model.set_static_compliance([a, D, nu](const Point& p, const Point& q) {
+			const std::complex<double> z(p.x / a, p.y / a), s(q.x / a, q.y / a), t = z * std::conj(s);
+			const double fz = 1.0 - std::norm(z), fq = 1.0 - std::norm(s);
+			double series = 0.5 / (1.0 + nu);
+			if (std::abs(t) < 1.0) {
+				std::complex<double> tk = t;
+				for (int k = 1; k <= 1000000 && std::abs(tk) > 1e-17; ++k, tk *= t) series += tk.real() / (2.0 * k + 1.0 + nu);
+			}
+			return clamped_disc_green(a, D, p, q) + a * a / (4.0 * PI * D) * fz * fq * series;
 		});
 	}
 	return model;
@@ -190,23 +210,31 @@ ModalModel modal_model(const RectangularPlate& plate, double omega_max, double e
 		if (p.x < 0.0 || p.x > lx || p.y < 0.0 || p.y > ly) return 0.0;
 		return std::sin(double(mn[k].first) * PI * p.x / lx) * std::sin(double(mn[k].second) * PI * p.y / ly);
 	});
-	// Static compliance: sum over modes of phi(p) phi(q) / (m w^2). Terms fall as 1/(m^2 + n^2)^2, so the
-	// tail beyond 600 x 600 terms is ~1e-6 of the total.
-	const RectangularPlate pl = plate;
-	model.set_static_compliance([pl, lx, ly, mm](const Point& p, const Point& q) {
-		const std::size_t N = 600;
-		std::vector<double> sx(N + 1), sy(N + 1);
-		for (std::size_t k = 1; k <= N; ++k) {
-			sx[k] = std::sin(double(k) * PI * p.x / lx) * std::sin(double(k) * PI * q.x / lx);
-			sy[k] = std::sin(double(k) * PI * p.y / ly) * std::sin(double(k) * PI * q.y / ly);
+	// Static compliance as Levy's single series: w = sum_m (2 / (Lx D)) sin(a_m x) sin(a_m xi) g_m(y, eta),
+	// a_m = m pi / Lx, with g_m the Green's function of (d^2/dy^2 - a^2)^2 on [0, Ly] with g = g'' = 0 at both
+	// ends. That operator is the square of (a^2 - d^2/dy^2) with Dirichlet ends, whose Green's function is
+	//     K(a) = sinh(a u) sinh(a v) / (a sinh(a Ly)),   u = min(y, eta), v = Ly - max(y, eta),
+	// so g = -dK/d(a^2) = -(1 / 2a) dK/da. Written with decaying exponentials so it cannot overflow. Terms
+	// fall exponentially in m when y != eta and as 1/m^3 when y = eta; the sum stops once a term's size
+	// is below 1e-9 of the total.
+	const double D = plate.material().bending_stiffness();
+	model.set_static_compliance([lx, ly, D](const Point& p, const Point& q) {
+		if (p.x < 0.0 || p.x > lx || p.y < 0.0 || p.y > ly || q.x < 0.0 || q.x > lx || q.y < 0.0 || q.y > ly) return 0.0;
+		const double b = ly, u = std::min(p.y, q.y), v = ly - std::max(p.y, q.y);
+		double sum = 0.0;
+		for (int m = 1; m <= 1000000; ++m) {
+			const double al = m * PI / lx;
+			const double om_u = -std::expm1(-2.0 * al * u), om_v = -std::expm1(-2.0 * al * v), om_b = -std::expm1(-2.0 * al * b);
+			const double pre = 0.5 * std::exp(al * (u + v - b)) / om_b;
+			const double NS = pre * om_u * om_v;
+			const double dNS = pre * (u * (2.0 - om_u) * om_v + v * om_u * (2.0 - om_v));
+			const double CS = (2.0 - om_b) / om_b;
+			const double g = -(dNS - NS / al - NS * b * CS) / (2.0 * al * al);
+			const double scale = 2.0 / (lx * D) * g;
+			sum += scale * std::sin(al * p.x) * std::sin(al * q.x);
+			if (m > 4 && std::abs(scale) < 1e-9 * std::abs(sum)) break;
 		}
-		double g = 0.0;
-		for (std::size_t m = 1; m <= N; ++m)
-			for (std::size_t n = 1; n <= N; ++n) {
-				const double wmn = pl.frequency(m, n);
-				g += sx[m] * sy[n] / (mm * wmn * wmn);
-			}
-		return g;
+		return sum;
 	});
 	return model;
 }

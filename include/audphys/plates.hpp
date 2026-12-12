@@ -102,6 +102,7 @@ double chladni(double C, double p, std::size_t m, std::size_t n);
 
 // Clamped elliptical plate, semi-axes a >= b, moderately small eccentricity. Fundamental only:
 //     f = 0.291 c_p h / a^2 sqrt(1 + (2/3)(a/b)^2 + (a/b)^4)    [Hz in Kinsler; returned in rad/s]
+// Kinsler's approximation: at a = b it gives 0.475 c_p h / a^2, about 1.2% above the exact clamped disc.
 class EllipticalPlate {
 public:
 	EllipticalPlate(const Plate& p_, double a_, double b_) : p(p_), a(a_), b(b_) {
@@ -121,11 +122,11 @@ private:
 // Damping is a loss factor eta (decay rate eta w / 2) until radiation (Step 6) supplies one.
 //
 // Circular: points use x, y in metres from the centre; every m >= 1 mode comes as a cos/sin pair.
-// Modal masses rho h integral W^2 dA by Gauss-Legendre quadrature. A clamped plate carries its exact
-// static compliance (the biharmonic Green's function of the clamped disc).
+// Modal masses rho h integral W^2 dA by Gauss-Legendre quadrature. A clamped or simply supported plate
+// carries its exact static compliance (the disc's biharmonic Green's function for that edge).
 ModalModel modal_model(const CircularPlate& plate, double omega_max, double eta);
 // Rectangular, simply supported: points use x in [0, Lx], y in [0, Ly] from a corner; modal mass
-// rho h Lx Ly / 4; static compliance from the double series (to ~1e-6).
+// rho h Lx Ly / 4; static compliance from Levy's single series (to ~1e-6).
 ModalModel modal_model(const RectangularPlate& plate, double omega_max, double eta);
 
 } // namespace audphys::plates

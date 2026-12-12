@@ -869,7 +869,11 @@ function drawPlayhead() {
       } else changed(false);
     };
   };
-  $('#lanes-scroll').addEventListener('scroll', () => { $('#track-heads').scrollTop = $('#lanes-scroll').scrollTop; });
+  $('#lanes-scroll').addEventListener('scroll', () => {
+    $('#track-heads').scrollTop = $('#lanes-scroll').scrollTop;
+    if (!follow.auto) follow.userAt = performance.now();  // the user scrolled: hold off following for a moment
+    follow.auto = false;
+  });
 }
 
 // ================================================================================================
@@ -1479,8 +1483,28 @@ function drawSpectrum() {
   $('#an-peak').textContent = best > -90 ? `· loudest near ${bestF < 1000 ? bestF.toFixed(0) + ' Hz' : (bestF / 1000).toFixed(2) + ' kHz'}` : '';
 }
 let lastInspector = 0;
+// Following playback: the arrange view turns a page when the playhead nears its right edge (or jumps back
+// at the loop), unless the user scrolled it in the last few seconds; the piano roll moves on to the
+// selected track's next clip when the playhead leaves the one it shows
+const follow = { auto: false, userAt: -1e9, inClip: false };
+function followPlayback(b) {
+  if (mainView === 'arrange') {
+    const sc = $('#lanes-scroll'), x = (b / BPB) * barW, w = sc.clientWidth;
+    if (w > 0 && performance.now() - follow.userAt > 3000 && (x > sc.scrollLeft + w - 48 || x < sc.scrollLeft)) {
+      follow.auto = true;
+      sc.scrollLeft = Math.max(0, x - 48);
+    }
+  }
+  const c = clipOf(), inside = !!c && b >= c.bar * BPB && b < (c.bar + c.len) * BPB;
+  if (follow.inClip && !inside && !roll.drag) {
+    const t = song.tracks[selTrack], next = t && t.clips.find((k) => b >= k.bar * BPB && b < (k.bar + k.len) * BPB);
+    if (next && next !== c) { selClip = next.id; renderDock(); renderArrange(); follow.inClip = true; return; }
+  }
+  follow.inClip = inside;
+}
 function frame(now) {
   const b = drawPlayhead();
+  if (playing) followPlayback(b);
   if (playing && tab === 'roll') { const c = clipOf(); if (c && b >= c.bar * BPB && b <= (c.bar + c.len) * BPB) drawRoll(); }
   if (ctx) {
     if (mainView === 'stage') for (const t of song.tracks) if (buses.get(t.id) && !document.querySelector(`canvas[data-track="${t.id}"]`)) levelOf(buses.get(t.id).an, t.id);

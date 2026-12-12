@@ -727,6 +727,7 @@ function renderArrange() {
 }
 function clipEl(t, ti, c) {
   const d = el('div', 'clip' + (c.id === selClip ? ' on' : ''));
+  d.dataset.clip = c.id;
   d.style.left = c.bar * barW + 'px'; d.style.width = c.len * barW - 1 + 'px';
   d.style.background = `linear-gradient(${COLOR[t.inst]}, color-mix(in srgb, ${COLOR[t.inst]} 70%, #000))`;
   d.append(el('div', 'cname', c.name));
@@ -750,18 +751,24 @@ function clipEl(t, ti, c) {
   d.append(handle);
   d.onpointerdown = (e) => {
     e.stopPropagation();
-    selectTrack(ti, c.id);
     const startX = e.clientX, bar0 = c.bar, len0 = c.len, resize = e.target === handle;
-    d.setPointerCapture(e.pointerId);
+    // selecting redraws the lanes (this element is replaced), so the drag follows the window, and moves
+    // whichever element now shows this clip
+    selectTrack(ti, c.id);
     let moved = false;
-    d.onpointermove = (m) => {
+    const move = (m) => {
       const db = Math.round((m.clientX - startX) / barW);
       if (resize) c.len = clamp(len0 + db, 1, 64);
       else c.bar = clamp(bar0 + db, 0, song.bars - 1);
       moved = true;
-      d.style.left = c.bar * barW + 'px'; d.style.width = c.len * barW - 1 + 'px';
+      const live = document.querySelector(`.clip[data-clip="${c.id}"]`);
+      if (live) { live.style.left = c.bar * barW + 'px'; live.style.width = c.len * barW - 1 + 'px'; }
     };
-    d.onpointerup = () => { d.onpointermove = null; if (moved) { growSong(); renderArrange(); changed(); } };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      if (moved) { growSong(); renderArrange(); changed(); }
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   };
   return d;
 }
@@ -921,7 +928,10 @@ function renderDock() {
 // ================================================================================================
 // Piano roll
 // ================================================================================================
-const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, scroll: null, sel: null, drag: null, mode: 'notes' };
+// view: the window of time shown (x0 = first beat in view, span = beats across), per clip; userAt: when the
+// user last scrolled it sideways (following playback waits a moment after that)
+const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, barH: 10, scroll: null, sel: null, drag: null, mode: 'notes', view: null, userAt: -1e9 };
+const ROLL_SPAN = 8 * BPB;  // a new clip shows at most 8 bars at a time
 const HINTS = {
   notes: 'Click to add, drag to move, drag the right edge to lengthen, double-click to delete. Bars below: velocity.',
   pitch: 'Draw over a note to bend its pitch (one row = a semitone). Double-click a note to clear its line.',
@@ -975,8 +985,13 @@ function rollGeom() {
   const t = track(), c = clipOf();
   const info = engine.byId[t.inst];
   const beats = c ? c.len * BPB : 16;
+  if (!roll.view || roll.view.clip !== (c && c.id)) roll.view = { clip: c && c.id, x0: 0, span: Math.min(beats, ROLL_SPAN) };
+  const V = roll.view;
+  V.span = clamp(V.span, Math.min(beats, BPB), beats);
+  V.x0 = clamp(V.x0, 0, Math.max(0, beats - V.span));
+  const barH = V.span < beats - 1e-9 ? roll.barH : 0;  // the scrollbar along the bottom, when the clip is wider than the view
   roll.velH = Math.round(clamp(r.height * 0.22, 40, 64));
-  const gridH = r.height - roll.velH;
+  const gridH = r.height - roll.velH - barH;
   const rows = info.highest - info.lowest + 1;
   if (roll.scroll == null || roll.scroll.inst !== t.inst) {
     // centre the notes in view
@@ -985,10 +1000,10 @@ function rollGeom() {
     roll.scroll = { inst: t.inst, top: clamp(info.highest - mid - gridH / roll.rowH / 2, 0, Math.max(0, rows - gridH / roll.rowH)) };
   }
   roll.scroll.top = clamp(roll.scroll.top, 0, Math.max(0, rows - gridH / roll.rowH));
-  const pxb = (r.width - roll.keyW) / beats;
-  return { W: r.width, H: r.height, gridH, info, c, t, beats, pxb, top: roll.scroll.top,
+  const pxb = (r.width - roll.keyW) / V.span, x0 = V.x0;
+  return { W: r.width, H: r.height, gridH, barH, barY: r.height - barH, info, c, t, beats, pxb, x0, span: V.span, top: roll.scroll.top,
     yOf: (p) => (info.highest - p - roll.scroll.top) * roll.rowH, pOf: (y) => Math.floor(info.highest - roll.scroll.top - y / roll.rowH + 1),
-    xOf: (b) => roll.keyW + b * pxb, bOf: (x) => (x - roll.keyW) / pxb };
+    xOf: (b) => roll.keyW + (b - x0) * pxb, bOf: (x) => (x - roll.keyW) / pxb + x0 };
 }
 function drawRoll() {
   if (!engine.cat || !track()) return;
@@ -1005,6 +1020,8 @@ function drawRoll() {
     return;
   }
   const col = COLOR[G.t.inst];
+  const timeArea = (y0, h) => { g.save(); g.beginPath(); g.rect(roll.keyW, y0, G.W - roll.keyW, h); g.clip(); };
+  timeArea(0, G.gridH);
   // rows
   for (let p = G.info.highest; p >= G.info.lowest; p--) {
     const y = G.yOf(p); if (y > G.gridH || y < -roll.rowH) continue;
@@ -1013,7 +1030,7 @@ function drawRoll() {
   }
   // beat and bar lines
   const snap = +$('#snap').value;
-  for (let b = 0; b <= G.beats + 1e-9; b += snap) {
+  for (let b = Math.floor(G.x0 / snap) * snap; b <= Math.min(G.beats, G.x0 + G.span) + 1e-9; b += snap) {
     const x = Math.round(G.xOf(b)) + 0.5;
     g.fillStyle = b % BPB === 0 ? '#585c64' : (b % 1 === 0 ? '#353840' : '#26282d');
     g.fillRect(x, 0, 1, G.gridH);
@@ -1038,6 +1055,10 @@ function drawRoll() {
     }
     g.strokeStyle = mode === 'pitch' ? '#ffffff' : '#ffffffaa'; g.lineWidth = mode === 'pitch' ? 2 : 1.4; g.stroke();
   }
+  // bar numbers along the top of the grid (the song's bars)
+  g.fillStyle = '#8b9099'; g.font = '10px Tahoma, sans-serif';
+  for (let b = Math.ceil(G.x0 / BPB) * BPB; b < G.x0 + G.span; b += BPB) g.fillText(String(G.c.bar + b / BPB + 1), G.xOf(b) + 3, 10);
+  g.restore();
   // keyboard
   for (let p = G.info.highest; p >= G.info.lowest; p--) {
     const y = G.yOf(p); if (y > G.gridH || y < -roll.rowH) continue;
@@ -1050,6 +1071,7 @@ function drawRoll() {
   g.fillStyle = '#111214'; g.fillRect(0, vy, G.W, roll.velH);
   g.fillStyle = '#3a3d43'; g.fillRect(0, vy, G.W, 1);
   g.fillStyle = '#8b9099'; g.font = '11px Tahoma, sans-serif'; g.fillText(mode === 'dyn' ? 'Dynamics' : 'Velocity', 6, vy + 16);
+  timeArea(vy, roll.velH);
   const laneY = (v) => vy + roll.velH - 4 - (roll.velH - 10) * v;
   if (mode === 'dyn') for (const n of G.c.notes) {
     const pts = n.x && n.x.d, x0 = G.xOf(n.s), x1 = G.xOf(n.s + n.d);
@@ -1063,12 +1085,34 @@ function drawRoll() {
     g.fillStyle = n === roll.sel ? '#ffd24a' : col; g.fillRect(x, vy + roll.velH - 4 - h, 4, h);
     g.fillRect(x, vy + roll.velH - 4 - h, Math.min(14, Math.max(4, n.d * G.pxb - 2)), 2);
   }
+  g.restore();
+  timeArea(0, G.gridH + roll.velH);
   // clip end beyond which notes are not played
   g.fillStyle = '#00000088';
   for (const n of G.c.notes) if (n.s >= G.c.len * BPB) g.fillRect(G.xOf(n.s), G.yOf(n.p), 30, roll.rowH);
   // playhead inside the clip
   const pb = (playing && ctx ? songBeatAt(ctx.currentTime) : posBeat) - G.c.bar * BPB;
-  if (pb >= 0 && pb <= G.beats) { g.fillStyle = '#fff'; g.fillRect(Math.round(G.xOf(pb)), 0, 1, G.H); }
+  if (pb >= 0 && pb <= G.beats) { g.fillStyle = '#fff'; g.fillRect(Math.round(G.xOf(pb)), 0, 1, G.gridH + roll.velH); }
+  g.restore();
+  // scrollbar: the whole clip along the bottom, the part in view as the thumb
+  if (G.barH) {
+    const tw = G.W - roll.keyW, th = rollThumb(G);
+    g.fillStyle = '#1c1e21'; g.fillRect(0, G.barY, G.W, G.barH);
+    g.fillStyle = '#8f959e'; g.fillRect(th.x, G.barY + 2, th.w, G.barH - 4);
+    if (pb >= 0 && pb <= G.beats) { g.fillStyle = '#fff'; g.fillRect(roll.keyW + tw * pb / G.beats, G.barY, 1, G.barH); }
+  }
+}
+// The scrollbar's thumb: where the view lies within the clip
+function rollThumb(G) {
+  const tw = G.W - roll.keyW;
+  return { x: roll.keyW + tw * G.x0 / G.beats, w: Math.max(18, tw * G.span / G.beats) };
+}
+// Scrolls the view so that beat x0 is at its left edge
+function rollScrollTo(x0, byUser) {
+  if (!roll.view) return;
+  roll.view.x0 = x0;
+  if (byUser) roll.userAt = performance.now();
+  drawRoll();
 }
 {
   const cv = roll.cv;
@@ -1083,6 +1127,12 @@ function drawRoll() {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const snap = +$('#snap').value;
     cv.setPointerCapture(e.pointerId);
+    if (G.barH && y >= G.barY) {  // the scrollbar: drag the thumb, or click either side of it to turn a page
+      const th = rollThumb(G);
+      if (x >= th.x && x <= th.x + th.w) roll.drag = { mode: 'hscroll', x0: x, v0: G.x0 };
+      else rollScrollTo(G.x0 + (x < th.x ? -1 : 1) * G.span * 0.9, true);
+      return;
+    }
     if (onPlayhead(G, x)) { roll.drag = { mode: 'seek' }; seekStart(); return; }
     const spanAt = (x0) => G.c.notes.filter((n) => x0 >= G.xOf(n.s) && x0 <= G.xOf(n.s + n.d));
     if (roll.mode === 'pitch' && y < G.gridH && x >= roll.keyW) {
@@ -1148,11 +1198,15 @@ function drawRoll() {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!roll.drag) {
       const n = y < G.gridH ? hit(G, x, y) : null;
-      cv.style.cursor = onPlayhead(G, x) ? 'ew-resize' : roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
+      cv.style.cursor = G.barH && y >= G.barY ? 'default' : onPlayhead(G, x) ? 'ew-resize' : roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
       return;
     }
     const d = roll.drag, snap = +$('#snap').value;
-    if (d.mode === 'seek') { seekTo(G.c.bar * BPB + clamp(G.bOf(x), 0, G.beats)); return; }
+    if (d.mode === 'hscroll') { rollScrollTo(d.v0 + (x - d.x0) * G.beats / (G.W - roll.keyW), true); return; }
+    if (d.mode === 'seek') {
+      if (x > G.W - 24) rollScrollTo(G.x0 + 0.25, true); else if (x < roll.keyW + 24) rollScrollTo(G.x0 - 0.25, true);  // dragged to an edge
+      seekTo(G.c.bar * BPB + clamp(G.bOf(x), 0, G.beats)); return;
+    }
     if (d.mode === 'pitchline') { pitchPoint(G, x, y); return; }
     if (d.mode === 'dynline') { dynPoint(G, x, y); return; }
     if (d.mode === 'vel') { setVel(G, x, y); return; }
@@ -1168,7 +1222,7 @@ function drawRoll() {
   });
   cv.addEventListener('pointerup', () => {
     if (roll.drag && roll.drag.mode === 'seek') seekEnd();
-    else if (roll.drag && roll.drag.mode !== 'key') { renderArrange(); renderInspector(); changed(); }
+    else if (roll.drag && roll.drag.mode !== 'key' && roll.drag.mode !== 'hscroll') { renderArrange(); renderInspector(); changed(); }
     roll.drag = null;
   });
   cv.addEventListener('dblclick', (e) => {
@@ -1182,7 +1236,17 @@ function drawRoll() {
     const n = hit(G, e.clientX - r.left, e.clientY - r.top);
     if (n) { G.c.notes = G.c.notes.filter((m) => m !== n); roll.sel = null; drawRoll(); renderArrange(); changed(); }
   });
-  cv.addEventListener('wheel', (e) => { if (!clipOf()) return; e.preventDefault(); roll.scroll.top += e.deltaY / roll.rowH / 2; drawRoll(); }, { passive: false });
+  cv.addEventListener('wheel', (e) => {
+    if (!clipOf()) return;
+    e.preventDefault();
+    const G = rollGeom(), d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (e.ctrlKey || e.metaKey) {  // zoom in time, keeping the beat under the pointer in place
+      const x = e.clientX - cv.getBoundingClientRect().left, at = G.bOf(Math.max(x, roll.keyW));
+      roll.view.span = clamp(G.span * Math.exp(d / 300), Math.min(G.beats, BPB), G.beats);
+      rollScrollTo(at - (Math.max(x, roll.keyW) - roll.keyW) / ((G.W - roll.keyW) / roll.view.span), true);
+    } else if (e.altKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) rollScrollTo(G.x0 + d / G.pxb, true);
+    else { roll.scroll.top += e.deltaY / roll.rowH / 2; drawRoll(); }
+  }, { passive: false });
   new ResizeObserver(() => { if (tab === 'roll') drawRoll(); }).observe(cv);
 }
 
@@ -1534,6 +1598,10 @@ function followPlayback(b) {
     }
   }
   const c = clipOf(), inside = !!c && b >= c.bar * BPB && b < (c.bar + c.len) * BPB;
+  if (inside && roll.view && roll.view.clip === c.id && performance.now() - roll.userAt > 3000) {
+    const pb = b - c.bar * BPB, V = roll.view;
+    if (pb > V.x0 + V.span - V.span * 0.03 || pb < V.x0) { V.x0 = Math.max(0, pb - V.span * 0.03); if (tab !== 'roll') drawRoll(); }
+  }
   if (follow.inClip && !inside && !roll.drag) {
     const t = song.tracks[selTrack], next = t && t.clips.find((k) => b >= k.bar * BPB && b < (k.bar + k.len) * BPB);
     if (next && next !== c) { selClip = next.id; renderDock(); renderArrange(); follow.inClip = true; return; }
@@ -2616,7 +2684,7 @@ async function boot() {
 }
 boot();
 window.audphysStudio = { engine, get song() { return song; }, get rooms() { return [...buses.values()].map((b) => b.active); }, get missed() { return missed; }, get position() { return drawPlayhead(); },
-  get project() { return { ...project, handle: undefined }; }, get recent() { return recent; },
+  get project() { return { ...project, handle: undefined }; }, get recent() { return recent; }, get rollView() { return roll.view && { ...roll.view }; },
   // for the desktop program's self-test: the file operations with a path instead of a dialog
   files: {
     saveTo: async (path) => { project.path = path; project.name = path.split(/[\\/]/).pop().replace(/\.audphys$/i, ''); return saveProject(false); },

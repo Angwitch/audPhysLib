@@ -33,11 +33,13 @@ const store = {
 let uid = 1;
 
 // ================================================================================================
-// Demo song: a string quartet in A minor, 16 bars at 72 BPM. Long notes carry vibrato and swells
-// (pitch and dynamics lines), which the bowed strings follow as they play.
+// Demo song: the opening of Schubert's String Quartet No. 14 in D minor, D. 810 ("Death and the Maiden",
+// 1824), first movement, bars 1-60: about two minutes. The notes and markings come from score_d810.js
+// (made by tools/d810_excerpt.py from the OpenScore String Quartets edition, CC0); the longer notes get
+// vibrato here, and the bowed strings follow it as they play.
 // ================================================================================================
 const N = (p, s, d, v = 0.7) => ({ p, s, d, v });
-const DEMO_TEMPO = 72;
+const DEMO_NAME = 'Death and the Maiden (demo)';
 // Expression presets, stored in beats from the note's start (spb: seconds per beat)
 function vibratoLine(d, spb, depth = 16, rate = 5.4) {
   const dur = d * spb, start = Math.min(0.35, 0.3 * dur), ramp = 0.35;
@@ -52,49 +54,35 @@ function vibratoLine(d, spb, depth = 16, rate = 5.4) {
 const swellLine = (d, lo = 0.35, hi = 0.85) => [[0, lo], [d * 0.55, hi], [d, lo + 0.1]];
 const slideLine = (spb, cents = -100, time = 0.14) => [[0, cents], [time / spb, 0]];
 
+// The quartet from score_d810.js: one track per player, one clip per section, vibrato on notes held long
+// enough to carry it (wider on the first violin), and the score's crescendos and diminuendos as dynamics
+// lines on the long notes inside them
 function demoSong() {
-  const spb = 60 / DEMO_TEMPO;
-  const clip = (bar, len, name, notes) => ({ id: uid++, bar, len, name, notes });
-  // one voice: rows of [pitch, beats] per bar, laid end to end; long notes get vibrato, the longest a swell
-  const voice = (bars, depth, swells) => {
-    const out = []; let beat = 0;
-    bars.forEach((row) => row.forEach(([p, d, extra]) => {
-      const n = N(p, beat, d, 0.62);
-      const x = {};
-      if (d >= 2) x.p = vibratoLine(d, spb, depth);
-      if (d >= 2 && swells) x.d = swellLine(d);
-      if (extra === 'slide') x.p = [...slideLine(spb), ...(x.p || []).filter(([b]) => b > 0.2 / spb)];
+  const S = window.SCORE_D810;
+  const stage = defaultStage();
+  const seats = [{ x: 3.7, y: 4.9 }, { x: 4.9, y: 3.5 }, { x: 7.1, y: 3.5 }, { x: 8.3, y: 4.9 }];
+  const mix = [[-5, -0.45, 14], [-7, -0.15, 11], [-6, 0.15, 11], [-6, 0.45, 9]];  // volume, pan, vibrato depth
+  if (!S) {  // the score file did not load: an empty quartet
+    const tracks = ['Violin I', 'Violin II', 'Viola', 'Cello'].map((name, i) => ({ id: uid++, name, inst: ['violin', 'violin', 'viola', 'cello'][i], vol: mix[i][0], pan: mix[i][1], mute: false, solo: false, params: null, pos: seats[i], clips: [{ id: uid++, bar: 0, len: 4, name: 'Clip', notes: [] }] }));
+    tracks.forEach((t) => { t.facing = faceMic(stage, t.pos); });
+    return { tempo: 120, bars: 8, loop: [0, 4], stage, tracks };
+  }
+  const spb = 60 / S.tempo;
+  const tracks = S.parts.map((P, i) => {
+    const clips = S.phrases.map(([from, to, name]) => ({ id: uid++, bar: from, len: to - from, name, notes: [] }));
+    for (const [p, start, d, v, line] of P.notes) {
+      const c = clips.find((k) => start >= k.bar * BPB && start < (k.bar + k.len) * BPB) || clips[clips.length - 1];
+      const n = N(p, +(start - c.bar * BPB).toFixed(4), d, v), x = {};
+      const vib = vibratoLine(d, spb, mix[i][2]);
+      if (vib.length) x.p = vib;
+      if (line) x.d = line;
       if (x.p || x.d) n.x = x;
-      out.push(n); beat += d;
-    }));
-    return out;
-  };
-  const vln1 = voice([
-    [[76, 2], [74, 1], [72, 1]], [[72, 2], [69, 2]], [[67, 2], [72, 2]], [[71, 4]],
-    [[76, 2], [77, 1], [76, 1]], [[74, 2], [72, 2]], [[72, 1], [74, 1], [76, 2]], [[76, 2], [74, 1], [71, 1]],
-    [[72, 4]], [[74, 2], [71, 2]], [[71, 2], [79, 2, 'slide']], [[76, 4]],
-    [[77, 2], [76, 1], [74, 1]], [[74, 2], [71, 2]], [[71, 2], [68, 2]], [[69, 4]]], 18, true);
-  const vln2 = voice([
-    [[64, 4]], [[65, 4]], [[64, 4]], [[62, 4]], [[64, 4]], [[65, 4]], [[67, 4]], [[68, 4]],
-    [[65, 2], [69, 2]], [[67, 2], [71, 2]], [[67, 4]], [[64, 2], [69, 2]], [[69, 2], [65, 2]], [[67, 2], [62, 2]], [[68, 2], [64, 2]], [[64, 4]]], 12, true);
-  const viola = voice([
-    [[57, 4]], [[57, 4]], [[55, 4]], [[55, 4]], [[57, 4]], [[60, 4]], [[60, 4]], [[59, 4]],
-    [[57, 4]], [[59, 4]], [[59, 2], [55, 2]], [[60, 4]], [[60, 4]], [[62, 2], [59, 2]], [[59, 4]], [[57, 4]]], 12, false);
-  const cello = voice([
-    [[45, 4]], [[41, 4]], [[48, 4]], [[43, 4]], [[45, 2], [52, 2]], [[41, 2], [48, 2]], [[48, 2], [43, 2]], [[40, 2], [47, 2]],
-    [[41, 4]], [[43, 4]], [[40, 4]], [[45, 2], [40, 2]], [[41, 2], [45, 2]], [[43, 2], [38, 2]], [[40, 4]], [[45, 4]]], 10, false);
-  const track = (name, inst, vol, pan, notes, pos) => ({ id: uid++, name, inst, vol, pan, mute: false, solo: false, params: null, clips: [clip(0, 16, 'Quartet', notes)], pos });
-  const song = {
-    tempo: DEMO_TEMPO, bars: 18, loop: [0, 16], stage: defaultStage(),
-    tracks: [
-      track('Violin I', 'violin', -5, -0.45, vln1, { x: 3.7, y: 4.9 }),
-      track('Violin II', 'violin', -8, -0.15, vln2, { x: 4.9, y: 3.5 }),
-      track('Viola', 'viola', -7, 0.15, viola, { x: 7.1, y: 3.5 }),
-      track('Cello', 'cello', -6, 0.45, cello, { x: 8.3, y: 4.9 }),
-    ],
-  };
-  song.tracks.forEach((t) => { t.facing = faceMic(song.stage, t.pos); });
-  return song;
+      c.notes.push(n);
+    }
+    return { id: uid++, name: P.name, inst: P.inst, vol: mix[i][0], pan: mix[i][1], mute: false, solo: false, params: null, pos: seats[i], clips };
+  });
+  tracks.forEach((t) => { t.facing = faceMic(stage, t.pos); });
+  return { tempo: S.tempo, bars: S.bars + 1, loop: [0, S.bars], stage, tracks };
 }
 // ---- The room: a box whose six surfaces are each made of a material. A material absorbs a fraction of
 // the sound energy that hits it, different at each octave (125, 250, 500, 1000, 2000, 4000 Hz): typical
@@ -2230,9 +2218,9 @@ function newProject() {
 function openDemo() {
   if (!unsavedOk('Open the demo')) return;
   loadSong(demoSong());
-  project = { name: 'String quartet demo', path: null, handle: null, dirty: false };
+  project = { name: DEMO_NAME, path: null, handle: null, dirty: false };
   showProject(); rememberProject();
-  status('Opened the string quartet demo.');
+  status('Opened the demo: the opening of Schubert\'s String Quartet No. 14, "Death and the Maiden".');
 }
 async function saveProject(as) {
   try {
@@ -2528,12 +2516,17 @@ async function boot() {
   await store.load();
   loadCustoms();
   loadRecent();
-  try { const p = JSON.parse(store.get(PROJECT_KEY) || 'null'); if (p && p.name) project = { name: p.name, path: p.path || null, handle: null, dirty: !!p.dirty }; else project.name = 'String quartet demo'; } catch (e) { /* none */ }
+  let oldDemo = false;  // the earlier demo, untouched: it gives way to the new one (an edited copy is kept)
+  try {
+    const p = JSON.parse(store.get(PROJECT_KEY) || 'null');
+    oldDemo = !!p && p.name === 'String quartet demo' && !p.dirty && !p.path;
+    if (p && p.name && !oldDemo) project = { name: p.name, path: p.path || null, handle: null, dirty: !!p.dirty }; else project.name = DEMO_NAME;
+  } catch (e) { /* none */ }
   showProject();
   song = demoSong();
   try {
     const saved = JSON.parse(store.get(SONG_KEY) || 'null');
-    if (saved && saved.tracks && saved.tracks.length) { song = saved; uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
+    if (saved && saved.tracks && saved.tracks.length && !oldDemo) { song = saved; uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
   } catch (e) { /* no storage */ }
   $('#tempo').value = song.tempo;
   barW = +$('#zoom').value;

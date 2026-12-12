@@ -1,8 +1,8 @@
 # audPhys Studio (example application)
 
-A small DAW whose instruments are physical models built with audPhysLib. The demo song is a string
-quartet (two violins, viola, cello) whose long notes carry vibrato and swells. The library is compiled to
-WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
+A small DAW whose instruments are physical models built with audPhysLib. The demo song is the opening of
+Schubert's String Quartet No. 14 in D minor, "Death and the Maiden" (see "The demo" below). The library
+is compiled to WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
 
 ```
 engine/instruments.hpp/.cpp   the seven instrument designs (application code: which parts, how joined,
@@ -20,6 +20,28 @@ desktop/                      the desktop program: the same page in a native win
 build_wasm.sh                 builds web/audphys_daw.wasm (clang wasm32 + WASI sysroot)
 web/                          the app: index.html, daw.css, daw.js, engine.worker.js, audphys_daw.wasm
 ```
+
+## The demo
+
+Schubert's String Quartet No. 14 in D minor, D. 810 ("Death and the Maiden", 1824), first movement
+(Allegro), bars 1-60 at 126 beats a minute: about two minutes, 921 notes for two violins, viola and cello.
+It runs from the fortissimo call and the pianissimo chorale to its held chord, through the first theme and
+the fortissimo return of the call, to the quiet transition before the second theme (F major, bar 61).
+
+The notes come from the OpenScore String Quartets edition (CC0; musescore.com/openscore-string-quartets,
+mirrored at github.com/MALerLab/open-score-string-quartets). `tools/d810_excerpt.py` converts its MusicXML
+into `web/score_d810.js` (needs music21): tied notes joined, double stops as single notes, dynamics as
+velocities (pp 0.06 to ff 0.9), fz as an accent, crescendos and diminuendos as ramps (with dynamics lines
+on the long notes inside them), staccato as half length, the fermata in bar 14 as one extra bar. The studio
+adds vibrato to notes held longer than about half a second. Other bars, or another tempo:
+
+```
+python3 tools/d810_excerpt.py <path>/sq7397765.musicxml 60 126 web/score_d810.js   # last bar, tempo
+```
+
+The loudness range is narrower than a real quartet's: about 10 dB from pianissimo to fortissimo, where
+players span 20 dB or more. The bowed strings get louder only by bowing faster; players also move the bow
+toward the bridge to play louder, which the model does not do yet.
 
 ## Desktop version
 

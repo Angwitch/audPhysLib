@@ -118,7 +118,7 @@ if(AUDPHYS_BUILD_DESKTOP AND AUDPHYS_BUILD_DAW AND TARGET daw_bridge)
 		set(web ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/web)
 		add_custom_command(OUTPUT ${page}
 			COMMAND ${CMAKE_COMMAND} -DWEB=${web} -DOUT=${page} -P ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/embed.cmake
-			DEPENDS ${web}/index.html ${web}/daw.css ${web}/daw.js ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/embed.cmake
+			DEPENDS ${web}/index.html ${web}/daw.css ${web}/daw.js ${web}/score_d810.js ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/embed.cmake
 			COMMENT "Embedding the studio page")
 		add_executable(audphys_studio WIN32 apps/daw/desktop/main.cpp ${page})
 		target_include_directories(audphys_studio PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)

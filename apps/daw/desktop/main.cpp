@@ -193,6 +193,15 @@ std::string head_of(const std::filesystem::path& p, std::size_t n) {
 }
 
 int run(bool self_test, bool devtools) {
+	// the self-test keeps its working song, settings and test project out of the user's data folder, and
+	// starts as a new user would (the demo song)
+	if (self_test) {
+		const auto scratch = std::filesystem::temp_directory_path() / "audphys-studio-self-test-data";
+		std::error_code ec;
+		std::filesystem::remove_all(scratch, ec);
+		std::filesystem::create_directories(scratch);
+		bridge::set_data_dir(scratch);
+	}
 	webview::webview w(devtools, nullptr);
 	w.set_title("audPhys Studio");
 	w.set_size(1440, 900, WEBVIEW_HINT_NONE);

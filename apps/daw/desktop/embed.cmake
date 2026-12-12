@@ -1,10 +1,12 @@
-# Builds the desktop studio's page: apps/daw/web/index.html with daw.css and daw.js inlined, written as a
-# C++ byte array (studio_page.hpp). The browser engine files (engine.worker.js, audphys_daw.wasm) are
+# Builds the desktop studio's page: apps/daw/web/index.html with daw.css, score_d810.js (the demo song) and
+# daw.js inlined, written as a C++ byte array (studio_page.hpp). The browser engine files (engine.worker.js, audphys_daw.wasm) are
 # not needed: the desktop program runs the engine natively.
 #   cmake -DWEB=<apps/daw/web> -DOUT=<.../studio_page.hpp> -P embed.cmake
 file(READ "${WEB}/index.html" html)
 file(READ "${WEB}/daw.css" css)
 file(READ "${WEB}/daw.js" js)
+file(READ "${WEB}/score_d810.js" score)
+set(score_tag "<script src=\"score_d810.js\"></script>")
 set(link "<link rel=\"stylesheet\" href=\"daw.css\">")
 set(script "<script src=\"daw.js\"></script>")
 string(FIND "${html}" "${link}" at_css)
@@ -14,6 +16,11 @@ if(at_css EQUAL -1 OR at_js EQUAL -1)
 endif()
 string(REPLACE "${link}" "<style>\n${css}\n</style>" html "${html}")
 string(REPLACE "${script}" "<script>\n${js}\n</script>" html "${html}")
+string(FIND "${html}" "${score_tag}" at_score)
+if(at_score EQUAL -1)
+	message(FATAL_ERROR "embed.cmake: index.html no longer loads score_d810.js as expected")
+endif()
+string(REPLACE "${score_tag}" "<script>\n${score}\n</script>" html "${html}")
 file(WRITE "${OUT}.html" "${html}")
 file(READ "${OUT}.html" hex HEX)
 string(LENGTH "${hex}" digits)

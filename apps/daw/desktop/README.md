@@ -49,9 +49,11 @@ that `build` now holds `audphys_studio.exe`. Then:
 ./build/audphys_studio.exe --self-test               # MSYS2 terminal
 ```
 
-The self-test renders the demo; saves, reopens and exports it to a temporary folder (project, mix,
-stems, MIDI); prints a report ending in "self-test passed". (In PowerShell, `| Out-Host` makes it wait
-for the program and print the report.) `.\build\audphys_studio.exe` alone opens the studio.
+The self-test renders the demo (all of it: about half a minute); saves, reopens and exports it to a
+temporary folder (project, mix, stems, MIDI); prints a report ending in "self-test passed". It uses a
+scratch data folder of its own, so your working song and recent projects are left as they were.
+(In PowerShell, `| Out-Host` makes it wait for the program and print the report.)
+`.\build\audphys_studio.exe` alone opens the studio.
 
 `audphys_studio.exe` is linked statically: it runs on its own, outside the MSYS2 terminal. It needs the
 WebView2 runtime, which Windows 10 and 11 include. `--devtools` opens it with the browser's developer

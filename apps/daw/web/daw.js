@@ -835,6 +835,12 @@ function duplicateClip() {
   t.clips.push(d); growSong(); selClip = d.id; renderArrange(); renderDock(); changed();
 }
 
+// Moving the play position by dragging a playhead (arrange view or piano roll): playback pauses while
+// dragging and continues from where it is dropped
+let seekDrag = null;
+function seekStart() { seekDrag = { was: playing }; if (playing) pause(); }
+function seekTo(beat) { posBeat = clamp(Math.round(beat * 4) / 4, 0, song.bars * BPB); drawPlayhead(); if (tab === 'roll') drawRoll(); }
+function seekEnd() { const was = seekDrag && seekDrag.was; seekDrag = null; if (was) play(); }
 function drawPlayhead() {
   const ph = $('#playhead');
   const b = playing && ctx ? songBeatAt(ctx.currentTime) : posBeat;
@@ -869,6 +875,27 @@ function drawPlayhead() {
       } else changed(false);
     };
   };
+  const grab = document.querySelector('#playhead .ph-grab');
+  grab.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    grab.setPointerCapture(e.pointerId);
+    seekStart();
+    const move = (m) => {
+      const sc = $('#lanes-scroll'), r = sc.getBoundingClientRect();
+      if (m.clientX > r.right - 30) sc.scrollLeft += 14;  // dragged to an edge: the view scrolls along
+      else if (m.clientX < r.left + 30) sc.scrollLeft -= 14;
+      seekTo(((m.clientX - r.left + sc.scrollLeft) / barW) * BPB);
+    };
+    grab.onpointermove = move;
+    grab.onpointerup = grab.onpointercancel = () => { grab.onpointermove = grab.onpointerup = grab.onpointercancel = null; seekEnd(); };
+  });
+  const sideways = (e) => {
+    if (!e.altKey) return;
+    e.preventDefault();
+    $('#lanes-scroll').scrollLeft += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+  };
+  $('#lanes-scroll').addEventListener('wheel', sideways, { passive: false });
+  $('#track-heads').addEventListener('wheel', sideways, { passive: false });
   $('#lanes-scroll').addEventListener('scroll', () => {
     $('#track-heads').scrollTop = $('#lanes-scroll').scrollTop;
     if (!follow.auto) follow.userAt = performance.now();  // the user scrolled: hold off following for a moment
@@ -1046,11 +1073,17 @@ function drawRoll() {
 {
   const cv = roll.cv;
   const hit = (G, x, y) => G.c.notes.find((n) => y >= G.yOf(n.p) && y < G.yOf(n.p) + roll.rowH && x >= G.xOf(n.s) && x <= G.xOf(n.s) + Math.max(3, n.d * G.pxb));
+  // the playhead line, if it is in this clip, and whether x is on it
+  const onPlayhead = (G, x) => {
+    const pb = (playing && ctx ? songBeatAt(ctx.currentTime) : posBeat) - G.c.bar * BPB;
+    return x >= roll.keyW && pb >= 0 && pb <= G.beats && Math.abs(x - G.xOf(pb)) <= 4;
+  };
   cv.addEventListener('pointerdown', (e) => {
     const G = rollGeom(); if (!G.c) return;
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const snap = +$('#snap').value;
     cv.setPointerCapture(e.pointerId);
+    if (onPlayhead(G, x)) { roll.drag = { mode: 'seek' }; seekStart(); return; }
     const spanAt = (x0) => G.c.notes.filter((n) => x0 >= G.xOf(n.s) && x0 <= G.xOf(n.s + n.d));
     if (roll.mode === 'pitch' && y < G.gridH && x >= roll.keyW) {
       // the note under the pointer's time whose row is nearest
@@ -1115,10 +1148,11 @@ function drawRoll() {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!roll.drag) {
       const n = y < G.gridH ? hit(G, x, y) : null;
-      cv.style.cursor = roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
+      cv.style.cursor = onPlayhead(G, x) ? 'ew-resize' : roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
       return;
     }
     const d = roll.drag, snap = +$('#snap').value;
+    if (d.mode === 'seek') { seekTo(G.c.bar * BPB + clamp(G.bOf(x), 0, G.beats)); return; }
     if (d.mode === 'pitchline') { pitchPoint(G, x, y); return; }
     if (d.mode === 'dynline') { dynPoint(G, x, y); return; }
     if (d.mode === 'vel') { setVel(G, x, y); return; }
@@ -1132,7 +1166,11 @@ function drawRoll() {
     }
     drawRoll();
   });
-  cv.addEventListener('pointerup', () => { if (roll.drag && roll.drag.mode !== 'key') { renderArrange(); renderInspector(); changed(); } roll.drag = null; });
+  cv.addEventListener('pointerup', () => {
+    if (roll.drag && roll.drag.mode === 'seek') seekEnd();
+    else if (roll.drag && roll.drag.mode !== 'key') { renderArrange(); renderInspector(); changed(); }
+    roll.drag = null;
+  });
   cv.addEventListener('dblclick', (e) => {
     const G = rollGeom(); if (!G.c) return;
     const r = cv.getBoundingClientRect();

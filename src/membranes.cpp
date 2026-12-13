@@ -17,7 +17,7 @@ using special::bessel_zeros;
 constexpr double PI = std::numbers::pi;
 
 double RectangularMembrane::mode_frequencies(std::size_t m, std::size_t n) const {
-	// k_mn = pi sqrt((m/Lx)^2 + (n/Ly)^2); the factor pi was missing before
+	// k_mn = pi sqrt((m/Lx)^2 + (n/Ly)^2)
 	const double fm = static_cast<double>(m) / lx, fn = static_cast<double>(n) / ly;
 	return static_cast<double>(PI * std::sqrt(static_cast<double>(tension) / sigma) * std::sqrt(fm * fm + fn * fn));
 }
@@ -31,8 +31,8 @@ double RectangularMembrane::mode_shape(std::size_t m, std::size_t n, double x, d
 }
 
 double RectangularMembrane::mode_shape(std::size_t m, std::size_t n, double x, double y, double t, double a) const {
-	if (lx != ly || std::fabs(a) > 1.0f) return std::numeric_limits<double>::quiet_NaN();
-	const double b = std::sqrt(1.0f - a * a);
+	if (std::fabs(lx - ly) > 1e-12 * std::max(lx, ly) || std::fabs(a) > 1.0) return std::numeric_limits<double>::quiet_NaN();
+	const double b = std::sqrt(1.0 - a * a);
 	const double k = static_cast<double>(PI) / lx;
 	const double z_mn = std::sin(m * k * x) * std::sin(n * k * y);
 	const double z_nm = std::sin(n * k * x) * std::sin(m * k * y);
@@ -165,40 +165,44 @@ std::vector<AirLoadedMode> air_loaded_modes(const CircularMembrane& mem, const A
 	if (faces != 1 && faces != 2) throw std::invalid_argument("membranes::air_loaded_model: faces must be 1 or 2");
 	const double a = mem.get_radius(), sigma = mem.get_sigma();
 	const double c = std::sqrt(mem.get_tension() / sigma);
-	// Air only lowers frequencies, so every mode that ends below omega_max starts below 1.5 omega_max in
-	// vacuum unless the loading is extreme; modes still above omega_max after loading are dropped.
-	const double j_max = 1.5 * omega_max * a / c;
-	std::vector<AirLoadedMode> out;
-	for (std::size_t m = 0; double(m) < j_max; ++m) {
-		std::size_t count = std::size_t((j_max - double(m)) / PI) + 2;
-		std::vector<double> zs = bessel_zeros(m, count);
-		while (zs.back() <= j_max) zs = bessel_zeros(m, count *= 2);
-		std::size_t n = 0;
-		for (double j : zs) {
-			++n;
-			if (j > j_max) break;
-			const double jm1 = bessel(double(m) + 1.0, j);
-			const double mn = sigma * PI * a * a * jm1 * jm1 * (m == 0 ? 1.0 : 0.5);
-			const double Kn = mn * (j * c / a) * (j * c / a);
-			double Kc = 0.0;
-			if (m == 0 && cavity_volume > 0.0) {
-				const double S = 2.0 * PI * a * a * bessel(1.0, j) / j;  // integral of J_0(j r/a) over the disc
-				Kc = air.get_rho() * air.get_c() * air.get_c() * S * S / cavity_volume;
-			}
-			double wn = std::sqrt((Kn + Kc) / mn), Ma = 0.0;
-			std::complex<double> Z;
-			for (int it = 0; it < 60; ++it) {
-				Z = mode_impedance(a, m, j, wn, air);
-				Ma = faces * Z.imag() / wn;
-				const double next = std::sqrt((Kn + Kc) / (mn + Ma));
-				const bool done = std::abs(next - wn) < 1e-12 * wn;
-				wn = next;
-				if (done) break;
-			}
-			if (wn > omega_max) continue;
-			const double R = mode_impedance(a, m, j, wn, air).real();
-			out.push_back({ m, n, j, wn, 0.5 * eta * wn + R / (2.0 * (mn + Ma)), mn + Ma });
+	auto loaded = [&](std::size_t m, std::size_t n, double j) {
+		const double jm1 = bessel(double(m) + 1.0, j);
+		const double mn = sigma * PI * a * a * jm1 * jm1 * (m == 0 ? 1.0 : 0.5);
+		const double Kn = mn * (j * c / a) * (j * c / a);
+		double Kc = 0.0;
+		if (m == 0 && cavity_volume > 0.0) {
+			const double S = 2.0 * PI * a * a * bessel(1.0, j) / j;  // integral of J_0(j r/a) over the disc
+			Kc = air.get_rho() * air.get_c() * air.get_c() * S * S / cavity_volume;
 		}
+		double wn = std::sqrt((Kn + Kc) / mn), Ma = 0.0;
+		bool converged = false;
+		for (int it = 0; it < 100 && !converged; ++it) {
+			Ma = faces * mode_impedance(a, m, j, wn, air).imag() / wn;
+			const double next = std::sqrt((Kn + Kc) / (mn + Ma));
+			converged = std::abs(next - wn) < 1e-12 * wn;
+			wn = next;
+		}
+		if (!converged)
+			throw std::runtime_error("membranes::air_loaded_modes: frequency of mode (" + std::to_string(m) + ", " +
+			                         std::to_string(n) + ") did not converge");
+		const double R = mode_impedance(a, m, j, wn, air).real();
+		return AirLoadedMode{ m, n, j, wn, 0.5 * eta * wn + R / (2.0 * (mn + Ma)), mn + Ma };
+	};
+	// For each m, the loaded frequency rises with n: walk up the zeros until two in a row land above
+	// omega_max. Stop once two orders in a row have no mode below it.
+	std::vector<AirLoadedMode> out;
+	for (std::size_t m = 0, empty_orders = 0; empty_orders < 2; ++m) {
+		std::size_t count = 8, above = 0, kept = 0;
+		std::vector<double> zs = bessel_zeros(m, count);
+		for (std::size_t n = 1; above < 2; ++n) {
+			if (n > zs.size()) zs = bessel_zeros(m, count *= 2);
+			const AirLoadedMode md = loaded(m, n, zs[n - 1]);
+			if (md.omega > omega_max) { ++above; continue; }
+			above = 0;
+			++kept;
+			out.push_back(md);
+		}
+		empty_orders = kept == 0 ? empty_orders + 1 : 0;
 	}
 	return out;
 }

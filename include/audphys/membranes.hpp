@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 #include <string>
 #include "acoustics.hpp"
@@ -11,7 +12,10 @@ namespace audphys::membranes{
 // Rectangular membrane with dimensions (Lx,Ly), constant surface tension T, and fixed rim
 class RectangularMembrane{
 public:
-	RectangularMembrane(double lx, double ly, double tension, double sigma) : lx(lx), ly(ly), tension(tension), sigma(sigma) {};
+	RectangularMembrane(double lx, double ly, double tension, double sigma) : lx(lx), ly(ly), tension(tension), sigma(sigma) {
+		if (!(lx > 0.0) || !(ly > 0.0) || !(tension > 0.0) || !(sigma > 0.0))
+			throw std::invalid_argument("RectangularMembrane: need lx, ly, tension, sigma > 0");
+	}
 
 	double get_lx() const {return lx;};
 	double get_ly() const {return ly;};
@@ -25,7 +29,7 @@ public:
 	// M, N are constants determined by the initial conditions
 	double mode_shape(std::size_t m, std::size_t n, double x, double y, double t, double A, double M, double N) const;
 	// square membrane (Lx = Ly) has degenerate modes, z(x,y,t) = (a z_mn + b z_nm) cos(omega_mn t) where a^2+b^2=1
-	// b is taken as sqrt(1 - a^2); returns NaN if Lx != Ly or |a| > 1
+	// b is taken as sqrt(1 - a^2); returns NaN if Lx != Ly (to 1e-12 relative) or |a| > 1
 	double mode_shape(std::size_t m, std::size_t n, double x, double y, double t, double a) const;
 
 private:
@@ -67,7 +71,10 @@ using special::bessel_zeros;
 // Circular membrane with radius a, constant surface tension T, and fixed rim
 class CircularMembrane{
 public:
-	CircularMembrane(double a, double tension, double sigma) : a(a), tension(tension), sigma(sigma) {};
+	CircularMembrane(double a, double tension, double sigma) : a(a), tension(tension), sigma(sigma) {
+		if (!(a > 0.0) || !(tension > 0.0) || !(sigma > 0.0))
+			throw std::invalid_argument("CircularMembrane: need radius, tension, sigma > 0");
+	}
 
 	double get_radius() const {return a;};
 	double get_tension() const {return tension;};

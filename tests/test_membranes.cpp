@@ -94,3 +94,32 @@ TEST(rectangular_membrane_modal_model) {
 	}
 	CHECK(m.shape(0, { -0.1, 0.2 }) == 0.0);  // off the membrane
 }
+
+TEST(membranes_reject_bad_input) {
+	CHECK_THROWS(RectangularMembrane(0.0, 0.3, 100.0, 0.2));
+	CHECK_THROWS(RectangularMembrane(0.3, 0.3, -100.0, 0.2));
+	CHECK_THROWS(CircularMembrane(0.3, 100.0, 0.0));
+	CHECK_THROWS(CircularMembrane(-0.3, 100.0, 0.2));
+}
+
+TEST(square_membrane_degenerate_shape_accepts_rounded_sides) {
+	const RectangularMembrane sq(0.3, 3 * 0.1, 100.0, 0.2);
+	CHECK(std::isfinite(sq.mode_shape(1, 2, 0.1, 0.2, 0.0, 0.6)));
+	CHECK(std::isnan(RectangularMembrane(0.3, 0.31, 100.0, 0.2).mode_shape(1, 2, 0.1, 0.2, 0.0, 0.6)));
+}
+
+TEST(air_loaded_light_membrane_keeps_every_mode) {
+	const double PI = std::numbers::pi, a = 0.32;
+	const CircularMembrane head(a, 2000.0, 0.02);
+	const audphys::Air air;
+	const double kettle = 1.2 * PI * a * a * a;
+	for (double fmax : { 150.0, 500.0, 1000.0 }) {
+		const double wmax = 2 * PI * fmax;
+		const auto modes = air_loaded_modes(head, air, wmax, 1e-3, kettle, 2);
+		std::size_t below = 0;
+		for (const auto& md : air_loaded_modes(head, air, 3 * wmax, 1e-3, kettle, 2)) if (md.omega <= wmax) ++below;
+		CHECK(below > 0);
+		CHECK(modes.size() == below);
+		for (const auto& md : modes) CHECK(md.omega <= wmax);
+	}
+}

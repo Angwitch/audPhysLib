@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <tuple>
 
 using namespace audphys;
 using Complex = std::complex<double>;
@@ -254,4 +255,50 @@ TEST(acoustics_rejects_bad_input) {
 	auto h = [](double kap) { return 1.0 / (1.0 + kap * kap); };
 	CHECK_THROWS(circular_mode_impedance(h, 0, 0.1, 1000.0, air, 1.0, 1.0, 4));
 	CHECK_THROWS(circular_mode_impedance(h, 0, 0.0, 1000.0, air, 1.0, 4.0, 4));
+}
+
+TEST(acoustics_pipe_broad_peaks_are_fitted) {
+	using pipes::End;
+	for (auto [end, L, a, fmax] : { std::tuple{ End::Closed, 1.5, 0.003, 8000.0 }, std::tuple{ End::OpenUnflanged, 1.5, 0.003, 20000.0 },
+	                                 std::tuple{ End::OpenFlanged, 0.1, 0.05, 8000.0 }, std::tuple{ End::OpenFlanged, 0.1, 0.02, 20000.0 } }) {
+		const pipes::Pipe pipe(L, a, end, air);
+		const auto m = pipes::input_modal_model(pipe, 2.0 * PI * fmax);
+		CHECK(m.count() > 0);
+		for (std::size_t n = 0; n < m.count(); ++n) {
+			CHECK(m.decay_rate(n) > 0.0);
+			CHECK(std::isfinite(m.modal_mass(n)) && m.modal_mass(n) > 0.0);
+		}
+		CHECK_NEAR(1.0 / (2.0 * m.decay_rate(0) * m.modal_mass(0)), std::abs(pipe.input_impedance(m.omega(0))), 1e-9);
+	}
+	CHECK(std::isinf(pipes::Pipe(0.5, 0.01, End::Closed, air).end_impedance(1000.0).real()));
+}
+
+TEST(acoustics_pipe_open_end_low_and_high_frequency) {
+	for (auto [end, beta, eta] : { std::tuple{ pipes::End::OpenUnflanged, 0.5, 0.6133 }, std::tuple{ pipes::End::OpenFlanged, 1.0, 0.8216 } }) {
+		const pipes::Pipe pipe(0.5, 0.01, end, air);
+		const double Z0 = pipe.characteristic_impedance();
+		const double w = 2.0 * PI * 50.0, ka = w / air.get_c() * 0.01;
+		const Complex z = pipe.end_impedance(w) / Z0;
+		CHECK_NEAR(z.real(), 0.5 * beta * ka * ka, 1e-3);
+		CHECK_NEAR(z.imag(), eta * ka, 1e-4);
+		for (double kat : { 3.0, 5.0, 8.0 }) {
+			const Complex zh = pipe.end_impedance(kat * air.get_c() / 0.01) / Z0;
+			CHECK(zh.real() > 0.5 && zh.real() < 1.5);
+			CHECK(std::abs(zh.imag()) < 1.0);
+		}
+	}
+}
+
+TEST(acoustics_pipe_matches_benchmark_tubes) {
+	const double rho = 1.1844898, mu = 1.83183e-5, c = 346.28592;
+	const Air bench(rho, mu / rho, c, 1.402, mu * 1004.16 / 2.6133369e-2);
+	auto cents = [](double f, double ref) { return 1200.0 * std::log2(f / ref); };
+	const pipes::Pipe closed(0.180, 0.01392 / 2.0, pipes::End::Closed, bench);
+	const auto mc = pipes::input_modal_model(closed, 2.0 * PI * 2500.0);
+	CHECK(std::abs(cents(mc.omega(0) / (2.0 * PI), 954.6)) < 1.0);
+	CHECK(std::abs(cents(mc.omega(1) / (2.0 * PI), 1913.5)) < 1.0);
+	CHECK_ABS(20.0 * std::log10(std::abs(closed.input_impedance(mc.omega(0))) / closed.characteristic_impedance()), 32.4, 0.2);
+	const pipes::Pipe open(0.180, 0.007, pipes::End::OpenUnflanged, bench);
+	const auto mo = pipes::input_modal_model(open, 2.0 * PI * 1000.0);
+	CHECK(std::abs(cents(mo.omega(0) / (2.0 * PI), 464.839)) < 1.0);
 }

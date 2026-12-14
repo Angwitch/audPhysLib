@@ -20,9 +20,15 @@ Complex spherical_wave_impedance(double k, double r, const Air& air) {
 	return air.impedance() * jkr / (1.0 + jkr);
 }
 
-double spl(double p_rms) { return 20.0 * std::log10(p_rms / 20e-6); }
+double spl(double p_rms) {
+	if (!(p_rms >= 0.0)) throw std::invalid_argument("acoustics::spl: pressure must be >= 0");
+	return 20.0 * std::log10(p_rms / 20e-6);
+}
 double pressure_from_spl(double level) { return 20e-6 * std::pow(10.0, level / 20.0); }
-double intensity_level(double I) { return 10.0 * std::log10(I / 1e-12); }
+double intensity_level(double I) {
+	if (!(I >= 0.0)) throw std::invalid_argument("acoustics::intensity_level: intensity must be >= 0");
+	return 10.0 * std::log10(I / 1e-12);
+}
 
 // ---- Simple sources --------------------------------------------------------------------------
 
@@ -58,6 +64,9 @@ double piston_axial_pressure(double a, double U0, double r, double w, const Air&
 // (pi / a) with 8-point Gauss-Legendre each, and the far tail from the average decay of h^2.
 Complex circular_mode_impedance(const std::function<double(double)>& h, std::size_t m, double a, double w,
                                 const Air& air, double tail_coeff, double tail_power, std::size_t panels) {
+	if (!(a > 0.0)) throw std::invalid_argument("circular_mode_impedance: radius must be > 0");
+	if (!(tail_power > 1.0) || !(tail_coeff >= 0.0))
+		throw std::invalid_argument("circular_mode_impedance: need tail_power > 1 and tail_coeff >= 0");
 	const double k = wavenumber(w, air);
 	const double cm = (m == 0) ? 2.0 * PI : PI;
 	double re = 0.0, im = 0.0;
@@ -164,12 +173,15 @@ void BaffledRectangle::field(std::size_t n, double w, const Point& x, Complex& p
 }
 
 PointSource::PointSource(std::size_t modes, VolumeVelocity Q_, Point position, Air air_, bool half_space)
-	: count(modes), Q(std::move(Q_)), pos(position), air(air_), factor(half_space ? 2.0 : 1.0) {}
+	: count(modes), Q(std::move(Q_)), pos(position), air(air_), factor(half_space ? 2.0 : 1.0) {
+	if (!Q) throw std::invalid_argument("PointSource: no volume velocity function");
+}
 
 void PointSource::field(std::size_t n, double w, const Point& x, Complex& p, std::array<Complex, 3>& g) const {
 	const double k = wavenumber(w, air);
 	const double dx = x.x - pos.x, dy = x.y - pos.y, dz = x.z - pos.z;
 	const double R = std::sqrt(dx * dx + dy * dy + dz * dz);
+	if (!(R > 0.0)) throw std::invalid_argument("PointSource: the listening point must not be the source itself");
 	p = factor * J * w * air.get_rho() * Q(n, w) * std::exp(-J * k * R) / (4.0 * PI * R);
 	const Complex dR = -(J * k + 1.0 / R) * p / R;
 	g = { dR * dx, dR * dy, dR * dz };
@@ -181,6 +193,9 @@ Complex microphone_gain(const Microphone& mic, double w, const Air& air, const C
                         const std::array<Complex, 3>& grad) {
 	const double n = std::sqrt(mic.axis.x * mic.axis.x + mic.axis.y * mic.axis.y + mic.axis.z * mic.axis.z);
 	if (!(n > 0.0)) throw std::invalid_argument("Microphone: axis must be non-zero");
+	if (!(mic.pattern >= 0.0 && mic.pattern <= 1.0)) throw std::invalid_argument("Microphone: pattern must be in [0, 1]");
+	if (!(mic.diaphragm_hz > 0.0) || !(mic.diaphragm_q > 0.0))
+		throw std::invalid_argument("Microphone: diaphragm frequency and Q must be > 0");
 	// particle velocity u = -grad p / (j w rho); component along the axis
 	const Complex grad_axis = (grad[0] * mic.axis.x + grad[1] * mic.axis.y + grad[2] * mic.axis.z) / n;
 	const Complex u_axis = -grad_axis / (J * w * air.get_rho());

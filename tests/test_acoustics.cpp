@@ -231,3 +231,27 @@ TEST(acoustics_microphone_in_instrument) {
 	// before the sound arrives there is silence
 	CHECK_ABS(y[0][100], 0.0, 1e-12);
 }
+
+TEST(acoustics_rejects_bad_input) {
+	using namespace acoustics;
+	CHECK_THROWS(spl(-1.0));
+	CHECK_THROWS(intensity_level(-1e-6));
+	CHECK(std::isinf(spl(0.0)));
+	CHECK_THROWS(PointSource(1, nullptr, Point{ 0, 0, 0 }));
+	const PointSource src(1, [](std::size_t, double) { return Complex(1e-4, 0.0); }, Point{ 0.1, 0.2, 0.3 });
+	Complex p;
+	std::array<Complex, 3> g;
+	CHECK_THROWS(src.field(0, 1000.0, Point{ 0.1, 0.2, 0.3 }, p, g));
+	src.field(0, 1000.0, Point{ 1.0, 0.2, 0.3 }, p, g);
+	Microphone mic;
+	mic.position = { 1.0, 0.2, 0.3 };
+	CHECK(std::isfinite(std::abs(microphone_gain(mic, 1000.0, air, p, g))));
+	mic.pattern = 1.5;
+	CHECK_THROWS(microphone_gain(mic, 1000.0, air, p, g));
+	mic.pattern = 0.5;
+	mic.diaphragm_hz = 0.0;
+	CHECK_THROWS(microphone_gain(mic, 1000.0, air, p, g));
+	auto h = [](double kap) { return 1.0 / (1.0 + kap * kap); };
+	CHECK_THROWS(circular_mode_impedance(h, 0, 0.1, 1000.0, air, 1.0, 1.0, 4));
+	CHECK_THROWS(circular_mode_impedance(h, 0, 0.0, 1000.0, air, 1.0, 4.0, 4));
+}

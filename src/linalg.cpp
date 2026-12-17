@@ -14,23 +14,36 @@ void require_square(const Matrix& A, const char* who) {
 	if (A.rows() != A.cols()) throw std::invalid_argument(std::string(who) + ": matrix must be square");
 }
 
+// Symmetric to rounding: the symmetric solvers read both triangles and would quietly return
+// meaningless eigenpairs for a matrix that is not
+void require_symmetric(const Matrix& A, const char* who) {
+	double top = 0.0;
+	for (std::size_t i = 0; i < A.rows(); ++i)
+		for (std::size_t j = 0; j < A.cols(); ++j) top = std::max(top, std::abs(A(i, j)));
+	for (std::size_t i = 0; i < A.rows(); ++i)
+		for (std::size_t j = i + 1; j < A.cols(); ++j)
+			if (std::abs(A(i, j) - A(j, i)) > 1e-10 * top) throw std::invalid_argument(std::string(who) + ": matrix must be symmetric");
+}
+
 // LU factorization with partial pivoting, in place: A becomes L (unit diagonal, below) and U
 // (on and above the diagonal); perm records the row swaps. Returns the sign of the permutation,
 // or 0 if A is singular to working precision.
+// Singular means a pivot lost to rounding against the size of its own row: an equation whose
+// entries are all tiny (a row in other units, or scaled by 1e-20) is not singular for that.
 int lu(Matrix& A, std::vector<std::size_t>& perm) {
 	const std::size_t n = A.rows();
 	perm.resize(n);
 	std::iota(perm.begin(), perm.end(), 0);
-	double scale = 0.0;
+	std::vector<double> row_scale(n, 0.0);
 	for (std::size_t i = 0; i < n; ++i)
-		for (std::size_t j = 0; j < n; ++j) scale = std::max(scale, std::abs(A(i, j)));
+		for (std::size_t j = 0; j < n; ++j) row_scale[i] = std::max(row_scale[i], std::abs(A(i, j)));
 	int sign = 1;
 	for (std::size_t k = 0; k < n; ++k) {
 		// Pivot: the largest entry in column k at or below the diagonal keeps the multipliers
 		// |l_ik| <= 1, which is what keeps rounding error from growing
 		std::size_t p = k;
 		for (std::size_t i = k + 1; i < n; ++i) if (std::abs(A(i, k)) > std::abs(A(p, k))) p = i;
-		if (std::abs(A(p, k)) <= 64.0 * std::numeric_limits<double>::epsilon() * scale) return 0;
+		if (std::abs(A(p, k)) <= 64.0 * std::numeric_limits<double>::epsilon() * row_scale[perm[p]]) return 0;
 		if (p != k) {
 			for (std::size_t j = 0; j < n; ++j) std::swap(A(p, j), A(k, j));
 			std::swap(perm[p], perm[k]);
@@ -158,6 +171,7 @@ Matrix cholesky(const Matrix& A) {
 // eigenvalue, small ones included.
 void eigen_symmetric(const Matrix& A_in, Vector& values, Matrix& vectors) {
 	require_square(A_in, "eigen_symmetric");
+	require_symmetric(A_in, "eigen_symmetric");
 	const std::size_t n = A_in.rows();
 	Matrix A = A_in;
 	Matrix V = Matrix::identity(n);
@@ -212,6 +226,8 @@ void eigen_symmetric(const Matrix& A_in, Vector& values, Matrix& vectors) {
 void eigen_generalized(const Matrix& K, const Matrix& M, Vector& values, Matrix& vectors) {
 	require_square(K, "eigen_generalized");
 	if (M.rows() != K.rows() || M.cols() != K.cols()) throw std::invalid_argument("eigen_generalized: K and M differ in size");
+	require_symmetric(K, "eigen_generalized");
+	require_symmetric(M, "eigen_generalized");
 	const std::size_t n = K.rows();
 	const Matrix L = cholesky(M);
 	// X = L^-1 K (forward substitution, column by column), then C = X L^-T = (L^-1 X^T)^T

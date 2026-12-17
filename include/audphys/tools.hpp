@@ -49,15 +49,21 @@
 	NOTE: 3/4 and 1/2 are choices not deep constants but ensures speed.
 	*/
 
+// True when a and b have opposite signs. Compares signs rather than testing a * b < 0, which
+// underflows to 0 when both are tiny (1e-170 * 1e-170) and then reports no sign change.
+template<class T>
+bool opposite_signs(T a, T b) { return (a < 0) != (b < 0) && a != 0 && b != 0; }
+
 // T is float or double, deduced from x0 and x1
 template<class F, class T>
 T brent(F f, T x0, T x1, T TOL, std::size_t N) {
 	const T eps = std::numeric_limits<T>::epsilon();
 	
 	T fx0 = f(x0), fx1 = f(x1);
+	if (std::isnan(fx0) || std::isnan(fx1)) throw std::invalid_argument("Brent Method: f is NaN at an end of the bracket");
 	if (fx0 == 0.0) return x0;
 	if (fx1 == 0.0) return x1;
-	if (fx0*fx1 > 0) throw std::invalid_argument("Brent Method: fx0 and fx1 must have opposite signs");
+	if (!opposite_signs(fx0, fx1)) throw std::invalid_argument("Brent Method: fx0 and fx1 must have opposite signs");
 	T best = x1, fbest = fx1, other = x0, fother = fx0;
 	if (std::abs(fx0) < std::abs(fx1)) { best = x0, fbest = fx0, other = x1, fother = fx1;}
 	
@@ -107,11 +113,11 @@ T brent(F f, T x0, T x1, T TOL, std::size_t N) {
 		//step 4
 		prev = best; fprev = fbest;
 		best = candidate; fbest = f(candidate);
+		if (std::isnan(fbest)) throw std::runtime_error("Brent Method: f returned NaN inside the bracket");
 
-		if (fbest * fother > 0) {
+		if (fbest != 0.0 && !opposite_signs(fbest, fother)) {
 			other = prev;  fother = fprev;
 			d = e = best-prev;
-			//IMPLEMENT: step history is also reset here, e <- b-a 
 		}
 
 		if (std::abs(fother) < std::abs(fbest)) {
@@ -122,12 +128,12 @@ T brent(F f, T x0, T x1, T TOL, std::size_t N) {
 		}
 	}
 	throw std::runtime_error("Brent method did not converge");
-	return best;
 }
 
 
 template <class F, class T>
 std::vector<std::pair<T,T>> bracket_finder(F f, T lo, T hi, int steps) {
+	if (steps < 1) throw std::invalid_argument("bracket_finder: steps must be >= 1");
 	std::vector<std::pair<T,T>> out;
 	const T h = (hi - lo) / steps;
 	T a = lo, fa = f(a);
@@ -135,7 +141,7 @@ std::vector<std::pair<T,T>> bracket_finder(F f, T lo, T hi, int steps) {
 	for (int i = 1; i <= steps; ++i) {
 		T b = lo + i * h, fb = f(b);
 		if (fb == 0.0) out.emplace_back(b, b);          
-		else if (fa * fb < 0) out.emplace_back(a, b);
+		else if (opposite_signs(fa, fb)) out.emplace_back(a, b);
 		a = b;
 		fa = fb;
 	}
@@ -144,6 +150,7 @@ std::vector<std::pair<T,T>> bracket_finder(F f, T lo, T hi, int steps) {
 
 template<class F, class T>
 T simpson(F f, T a, T b, std::size_t n) {
+    if (n == 0) throw std::invalid_argument("simpson: n must be >= 1");
     T h = (b - a) / (2.0 * n);
     T oddSum = 0.0, evenSum = 0.0;
     for (std::size_t j = 1; j <= n; ++j) {
@@ -153,8 +160,8 @@ T simpson(F f, T a, T b, std::size_t n) {
     return h / 3.0 * (f(a) + 4.0 * oddSum + 2.0 * evenSum + f(b));
 }
 
-inline double toAngular(double f) { return 2.0 * std::numbers::pi * f; }; //[hz to rad]
-inline double fromAngular(double w) { return w / (2.0 * std::numbers::pi); }; // [rad to hz]
+inline double toAngular(double f) { return 2.0 * std::numbers::pi * f; }    // [hz to rad]
+inline double fromAngular(double w) { return w / (2.0 * std::numbers::pi); }  // [rad to hz]
 // ---- Gauss-Legendre quadrature ------------------------------------------------------------------
 // Approximates int_{-1}^{1} f(x) dx by sum_i w_i f(x_i), with the n nodes x_i at the zeros of the
 // Legendre polynomial P_n. Exact for polynomials up to degree 2n - 1, and for smooth (analytic)

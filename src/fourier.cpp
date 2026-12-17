@@ -1,6 +1,7 @@
 #include "audphys/fourier.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <stdexcept>
 
@@ -64,9 +65,10 @@ void bluestein(std::vector<Complex>& x) {
 
 	// c_j = e^{i pi j^2 / n}. j^2 is taken mod 2n first: e^{i pi j^2/n} has period 2n in j^2, and
 	// for large j the product pi * j^2 / n would lose all its digits in double precision.
+	// In 64 bits: where std::size_t is 32 bits (WebAssembly), j * j overflows from j = 65536.
 	std::vector<Complex> c(n);
 	for (std::size_t j = 0; j < n; ++j) {
-		const std::size_t j2 = (j * j) % (2 * n);
+		const std::size_t j2 = std::size_t((std::uint64_t(j) * j) % (2 * std::uint64_t(n)));
 		c[j] = std::polar(1.0, PI * double(j2) / double(n));
 	}
 
@@ -94,7 +96,7 @@ std::vector<Complex> dft(const std::vector<Complex>& x, bool inverse) {
 	for (std::size_t k = 0; k < n; ++k) {
 		Complex s = 0.0;
 		for (std::size_t j = 0; j < n; ++j) {
-			const std::size_t kj = (k * j) % n;  // e^{2 pi i k j / n} depends only on k j mod n
+			const std::size_t kj = std::size_t((std::uint64_t(k) * j) % n);  // e^{2 pi i k j / n} depends only on k j mod n (64-bit: no overflow)
 			s += x[j] * std::polar(1.0, sign * 2.0 * PI * double(kj) / double(n));
 		}
 		X[k] = inverse ? s / double(n) : s;

@@ -2,7 +2,9 @@
 #include "audphys/tools.hpp"
 
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <vector>
 
 // Simpson's rule is exact for polynomials up to degree 3
 TEST(simpson_exact_for_cubics) {
@@ -32,5 +34,34 @@ TEST(bracket_finder_brackets_every_root) {
 	for (std::size_t i = 0; i < br.size(); ++i) {
 		const double root = (i + 1) * std::numbers::pi;
 		CHECK(br[i].first <= root && root <= br[i].second);
+	}
+}
+
+// Values so small that their product underflows to 0: the signs, not the product, decide
+TEST(brent_and_brackets_with_tiny_values) {
+	auto g = [](double x) { return 1e-170 * (x - 1.2345); };
+	CHECK_NEAR(brent(g, 0.0, 3.0, 1e-14, std::size_t(200)), 1.2345, 1e-13);
+	auto never = [](double x) { return 1e-170 * ((x - 1) * (x - 1) + 0.5); };  // positive everywhere
+	CHECK_THROWS(brent(never, 0.0, 3.0, 1e-12, std::size_t(200)));
+	CHECK(bracket_finder([](double x) { return 1e-170 * std::sin(x); }, 0.5, 10.0, 100).size() == 3);
+}
+
+TEST(tools_reject_bad_input) {
+	auto nan_at_end = [](double x) { return x > 2.5 ? std::numeric_limits<double>::quiet_NaN() : x - 1.0; };
+	CHECK_THROWS(brent(nan_at_end, 0.0, 3.0, 1e-12, std::size_t(100)));
+	CHECK_THROWS(bracket_finder([](double x) { return x; }, -1.0, 1.0, 0));
+	CHECK_THROWS(simpson([](double x) { return x; }, 0.0, 1.0, std::size_t(0)));
+}
+
+TEST(gauss_legendre_nodes_converge) {
+	// weights sum to 2, nodes symmetric, and exact for x^(2n - 2) on [-1, 1]
+	for (std::size_t n : { 1, 2, 7, 64, 256 }) {
+		std::vector<double> x, w;
+		gauss_legendre_nodes(n, x, w);
+		double s = 0, m = 0;
+		for (std::size_t i = 0; i < n; ++i) { s += w[i]; m += w[i] * std::pow(x[i], double(2 * n - 2)); }
+		CHECK_NEAR(s, 2.0, 1e-13);
+		CHECK_NEAR(m, 2.0 / double(2 * n - 1), 1e-12);
+		CHECK_ABS(x[0] + x[n - 1], 0.0, 1e-15);
 	}
 }

@@ -1,7 +1,9 @@
 #include "check.hpp"
 #include "audphys/fourier.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <random>
 
@@ -106,4 +108,17 @@ TEST(windows_match_numpy_scipy) {
 	const auto bl = window(Window::Blackman, 9, false);
 	CHECK_ABS(bl[0], 0.0, 1e-15);
 	CHECK_ABS(bl[4], 1.0, 1e-15);
+}
+
+// A tone at bin k of a long odd-length (Bluestein) transform is one spike of height N at k.
+// Lengths above 65536 overflowed j * j where size_t is 32 bits (WebAssembly).
+TEST(fft_long_odd_length_single_tone) {
+	const std::size_t n = 70001, k = 12345;
+	std::vector<Complex> x(n);
+	for (std::size_t j = 0; j < n; ++j) x[j] = std::polar(1.0, 2.0 * PI * double((std::uint64_t(k) * j) % n) / double(n));
+	const auto X = fft(x);
+	double worst = 0.0;
+	for (std::size_t m = 0; m < n; ++m) if (m != k) worst = std::max(worst, std::abs(X[m]));
+	CHECK_NEAR(X[k].real(), double(n), 1e-9);
+	CHECK_ABS(worst / double(n), 0.0, 1e-9);
 }

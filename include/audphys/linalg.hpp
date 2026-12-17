@@ -52,6 +52,7 @@ double determinant(const Matrix& A);
 Matrix cholesky(const Matrix& A);
 
 // Eigenvalues in ascending order; eigenvectors as the matching columns of `vectors`, orthonormal.
+// The symmetric solvers throw std::invalid_argument for a matrix that is not symmetric.
 void eigen_symmetric(const Matrix& A, Vector& values, Matrix& vectors);
 // K v = lambda M v. Eigenvectors are M-orthonormal: v_i^T M v_j = delta_ij ("mass-normalized").
 void eigen_generalized(const Matrix& K, const Matrix& M, Vector& values, Matrix& vectors);

@@ -104,3 +104,35 @@ TEST(linalg_generalized_fem_string) {
 	for (std::size_t i = 0; i < n; ++i)
 		for (std::size_t j = 0; j < n; ++j) CHECK_ABS(VtMV(i, j), i == j ? 1.0 : 0.0, 1e-12);
 }
+
+// An equation whose entries are all tiny or all huge is not singular for that
+TEST(linalg_badly_scaled_rows_are_not_singular) {
+	Matrix D(2, 2);
+	D(0, 0) = 1e20; D(1, 1) = 1.0;
+	const Vector x = solve(D, { 1e20, 3.0 });
+	CHECK_NEAR(x[0], 1.0, 1e-14);
+	CHECK_NEAR(x[1], 3.0, 1e-14);
+	CHECK_NEAR(determinant(D), 1e20, 1e-14);
+	Matrix R(2, 2);  // rows [1 1] and [1 2], the first scaled by 1e20
+	R(0, 0) = 1e20; R(0, 1) = 1e20; R(1, 0) = 1.0; R(1, 1) = 2.0;
+	const Vector y = solve(R, { 2e20, 3.0 });
+	CHECK_NEAR(y[0], 1.0, 1e-12);
+	CHECK_NEAR(y[1], 1.0, 1e-12);
+	// still singular when it is: two equal rows, and equal rows up to rounding
+	Matrix S(2, 2, 1.0);
+	CHECK_THROWS(solve(S, { 1.0, 1.0 }));
+	S(1, 1) = 1.0 + 1e-15;
+	CHECK_THROWS(solve(S, { 1.0, 1.0 }));
+}
+
+TEST(linalg_symmetric_solvers_reject_unsymmetric) {
+	Matrix A(2, 2);
+	A(0, 1) = 1.0; A(1, 0) = -1.0;  // a rotation: eigenvalues +-i, which no symmetric solver can give
+	Vector v;
+	Matrix V;
+	CHECK_THROWS(eigen_symmetric(A, v, V));
+	CHECK_THROWS(eigen_generalized(A, Matrix::identity(2), v, V));
+	A(1, 0) = 1.0 + 1e-14;  // symmetric to rounding: accepted
+	eigen_symmetric(A, v, V);
+	CHECK_NEAR(v[1], 1.0, 1e-12);
+}

@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <numbers>
 #include <random>
 #include <stdexcept>
@@ -26,11 +30,16 @@ Shoebox uniform(double lx, double ly, double lz, double alpha) {
 
 double sabine_t60(const Shoebox& r, const Air& air) {
 	// 24 ln(10) / c = 0.161 s/m at c = 343 m/s
-	return 24.0 * std::log(10.0) / air.get_c() * r.volume() / (r.surface() * r.mean_absorption());
+	const double a = r.mean_absorption();
+	if (a == 0.0) return std::numeric_limits<double>::infinity();  // a lossless room rings for ever
+	return 24.0 * std::log(10.0) / air.get_c() * r.volume() / (r.surface() * a);
 }
 
 double eyring_t60(const Shoebox& r, const Air& air) {
-	return 24.0 * std::log(10.0) / air.get_c() * r.volume() / (-r.surface() * std::log(1.0 - std::min(r.mean_absorption(), 0.999999)));
+	const double a = r.mean_absorption();
+	if (a == 0.0) return std::numeric_limits<double>::infinity();
+	// log1p(-a) is ln(1 - a) without the rounding loss at small a
+	return 24.0 * std::log(10.0) / air.get_c() * r.volume() / (-r.surface() * std::log1p(-std::min(a, 0.999999)));
 }
 
 std::size_t Absorption::band_of(double f) const {
@@ -48,6 +57,24 @@ void check(const Absorption& w) {
 		for (double a : b) if (!(a >= 0.0 && a <= 1.0)) throw std::invalid_argument("room: absorption must be in [0, 1]");
 }
 Shoebox with(const Shoebox& room, const std::array<double, 6>& absorption) { return { room.lx, room.ly, room.lz, absorption }; }
+
+// What every impulse_response needs, checked once before any work
+void check_inputs(const Shoebox& room, const Point& source, const std::vector<Capsule>& caps, double rate, double length,
+                  double tail_from, int max_order) {
+	if (!(room.lx > 0 && room.ly > 0 && room.lz > 0)) throw std::invalid_argument("room: dimensions must be > 0");
+	if (caps.empty()) throw std::invalid_argument("room: need at least one capsule");
+	if (!(rate > 0)) throw std::invalid_argument("room: rate must be > 0");
+	if (!(length > 0)) throw std::invalid_argument("room: length must be > 0");
+	if (!(tail_from > 0)) throw std::invalid_argument("room: tail_from must be > 0");
+	if (max_order < 0) throw std::invalid_argument("room: max_order must be >= 0");
+	// outside the room the mirror images mean nothing
+	auto inside = [&](const Point& p) { return p.x >= 0 && p.x <= room.lx && p.y >= 0 && p.y <= room.ly && p.z >= 0 && p.z <= room.lz; };
+	if (!inside(source)) throw std::invalid_argument("room: the source must be inside the room");
+	for (const auto& cp : caps) {
+		if (!(cp.pattern >= 0.0 && cp.pattern <= 1.0)) throw std::invalid_argument("room: capsule pattern must be in [0, 1]");
+		if (!inside(cp.position)) throw std::invalid_argument("room: capsules must be inside the room");
+	}
+}
 }
 
 std::vector<double> eyring_t60(const Shoebox& room, const Absorption& walls, const Air& air) {
@@ -59,9 +86,10 @@ std::vector<double> eyring_t60(const Shoebox& room, const Absorption& walls, con
 
 namespace {
 // One band's response: every image weighted by gain(direction leaving the source, in its own frame).
+// field: each capsule's tail noise, made on first use and kept for the other bands.
 Response band_response(const Shoebox& room, const Pose& pose, const std::function<double(const Point&)>& emit,
                        const std::vector<Capsule>& caps, double rate, double length, double tail_from, int max_order,
-                       unsigned seed, const Air& air) {
+                       unsigned seed, const Air& air, std::vector<std::vector<double>>& field) {
 	const Point s = pose.position;
 	// the source's frame: forward f, left l, up u
 	const double cp = std::cos(pose.pitch);
@@ -87,19 +115,23 @@ Response band_response(const Shoebox& room, const Pose& pose, const std::functio
 		if (!(n > 0.0) && cp.pattern != 0.0) throw std::invalid_argument("room: capsule axis must be non-zero");
 		ax.push_back(n > 0 ? std::array<double, 3>{ cp.axis.x / n, cp.axis.y / n, cp.axis.z / n } : std::array<double, 3>{ 0, 0, 0 });
 	}
-	// image coordinate along one axis, and the bounces it took: (1 - 2p) S + 2 n L, |n - p| on the 0 wall, |n| on the L wall
+	// image coordinate along one axis, and the bounces it took: (1 - 2p) S + 2 n L, |n - p| on the 0 wall, |n| on the L wall.
+	// Images with more than max_order bounces on any one axis are skipped.
 	auto nmax = [&](int k) { return std::min(max_order, int(std::ceil(reach / (2 * L[k]))) + 1); };
 	const int NX = nmax(0), NY = nmax(1), NZ = nmax(2);
 	for (int nx = -NX; nx <= NX; ++nx)
 		for (int px = 0; px < 2; ++px) {
+			if (std::abs(nx - px) + std::abs(nx) > max_order) continue;  // bounces on the x walls
 			const double X = (1 - 2 * px) * S[0] + 2 * nx * L[0];
 			const double gx = std::pow(beta[0], std::abs(nx - px)) * std::pow(beta[1], std::abs(nx));
 			for (int ny = -NY; ny <= NY; ++ny)
 				for (int py = 0; py < 2; ++py) {
+					if (std::abs(ny - py) + std::abs(ny) > max_order) continue;
 					const double Y = (1 - 2 * py) * S[1] + 2 * ny * L[1];
 					const double gy = std::pow(beta[2], std::abs(ny - py)) * std::pow(beta[3], std::abs(ny));
 					for (int nz = -NZ; nz <= NZ; ++nz)
 						for (int pz = 0; pz < 2; ++pz) {
+							if (std::abs(nz - pz) + std::abs(nz) > max_order) continue;
 							const double Z = (1 - 2 * pz) * S[2] + 2 * nz * L[2];
 							const double g = gx * gy * std::pow(beta[4], std::abs(nz - pz)) * std::pow(beta[5], std::abs(nz));
 							if (g <= 0.0) continue;
@@ -149,26 +181,79 @@ Response band_response(const Shoebox& room, const Pose& pose, const std::functio
 				}
 			}
 	}
-	// statistical tail
+	// Statistical tail: one diffuse field that every capsule hears. K plane waves of noise arrive from random
+	// directions; each capsule weights them by its pattern and hears each at its own delay. Capsules at one
+	// spot then share the same noise, and spaced omnis grow apart with frequency (coherence sin(kd)/(kd)),
+	// as in a real diffuse field. Each capsule's level is matched to its own image response.
 	out.t60 = eyring_t60(room, air);
-	const std::size_t j0 = std::size_t(t_img * rate);
-	if (j0 < N) {
-		const std::size_t W = std::size_t(0.03 * rate);
-		std::mt19937 rng(seed);
-		std::normal_distribution<double> G(0.0, 1.0);
+	const long Nl = long(N), j0 = long(t_img * rate);
+	if (j0 < Nl) {
+		const long W = long(0.03 * rate), blend = long(0.01 * rate);
+		const long start = std::max(0L, j0 - blend), len = Nl - start;
+		if (field.empty()) {
+			// each capsule's share of the diffuse field, scaled to unit rms; the same in every band
+			const int K = 64;
+			std::mt19937 rng(seed);
+			std::normal_distribution<double> G(0.0, 1.0);
+			std::uniform_real_distribution<double> U(0.0, 1.0);
+			std::vector<std::array<double, 3>> dirs(K);
+			for (auto& dv : dirs) {
+				const double z = 2 * U(rng) - 1, ph = 2 * PI * U(rng), rz = std::sqrt(std::max(0.0, 1 - z * z));
+				dv = { rz * std::cos(ph), rz * std::sin(ph), z };
+			}
+			const double D0 = std::sqrt(room.lx * room.lx + room.ly * room.ly + room.lz * room.lz);  // |dir . x| <= D0 anywhere inside
+			const long span = long(std::ceil(2 * D0 / c * rate));
+			const long nlen = len + span + 2 * HALF + 2;
+			std::vector<std::vector<double>> noise(K, std::vector<double>(std::size_t(nlen)));
+			for (auto& nz : noise) for (double& v : nz) v = G(rng);
+			for (std::size_t k = 0; k < caps.size(); ++k) {
+				const Point& m = caps[k].position;
+				std::vector<double> raw(std::size_t(len), 0.0);
+				for (int j = 0; j < K; ++j) {
+					const auto& dv = dirs[std::size_t(j)];
+					const double w = (1 - caps[k].pattern) + caps[k].pattern * (ax[k][0] * dv[0] + ax[k][1] * dv[1] + ax[k][2] * dv[2]);
+					if (w == 0.0) continue;
+					// a wave from direction dv reaches points further along dv first: delay (D0 - dv . x) / c
+					const double q0 = double(span) - (D0 - (dv[0] * m.x + dv[1] * m.y + dv[2] * m.z)) / c * rate + HALF;
+					const long i0 = long(std::floor(q0));
+					double h[2 * HALF];
+					for (int t = 0; t < 2 * HALF; ++t) {
+						const double v = double(i0 - HALF + 1 + t) - q0;
+						const double sinc = std::abs(v) < 1e-12 ? 1.0 : std::sin(PI * v) / (PI * v);
+						h[t] = w * sinc * 0.5 * (1 + std::cos(PI * v / HALF));
+					}
+					const double* nj = noise[std::size_t(j)].data() + (i0 - HALF + 1);
+					for (long i = 0; i < len; ++i) {
+						double acc = 0.0;
+						for (int t = 0; t < 2 * HALF; ++t) acc += h[t] * nj[i + t];
+						raw[std::size_t(i)] += acc;
+					}
+				}
+				double pr = 0.0;
+				for (double v : raw) pr += v * v;
+				if (pr > 0.0) for (double& v : raw) v /= std::sqrt(pr / double(len));
+				field.push_back(std::move(raw));
+			}
+		}
 		const double decay = 3.0 * std::log(10.0) / (out.t60 * rate);  // amplitude: 60 dB over T60
-		for (auto& y : out.channels) {
-			// power of the image response just before the join (skip the last few samples of sinc spill)
+		for (std::size_t k = 0; k < caps.size(); ++k) {
+			auto& y = out.channels[k];
+			const Point& m = caps[k].position;
+			// level of the image response just before the join: after the direct sound, short of the last sinc spill
+			const double Rd = std::sqrt((s.x - m.x) * (s.x - m.x) + (s.y - m.y) * (s.y - m.y) + (s.z - m.z) * (s.z - m.z));
+			const long direct = long(std::ceil(Rd / c * rate));
+			const long a = std::max(direct + HALF, j0 - W - HALF), b = j0 - HALF;
+			if (a >= b) throw std::invalid_argument("room: tail_from too short for this source-capsule distance");
 			double p = 0.0;
-			const std::size_t a = j0 > W + HALF ? j0 - W - HALF : 0, b = j0 > HALF ? j0 - HALF : 0;
-			for (std::size_t i = a; i < b; ++i) p += double(y[i]) * y[i];
-			const double rms = b > a ? std::sqrt(p / double(b - a)) : 0.0;
+			for (long i = a; i < b; ++i) p += double(y[std::size_t(i)]) * y[std::size_t(i)];
+			const double scale = std::sqrt(p / double(b - a));
+			const double t_ref = 0.5 * double(a + b);
+			const auto& raw = field[k];
 			// blend over 10 ms: the images fade out, the noise fades in
-			const std::size_t blend = std::size_t(0.01 * rate);
-			for (std::size_t i = (j0 > blend ? j0 - blend : 0); i < N; ++i) {
-				const double env = rms * std::exp(-decay * (double(i) - double(j0 > HALF ? j0 - HALF - W / 2 : 0)));
-				const double w = i < j0 ? double(i - (j0 - blend)) / double(blend) : 1.0;
-				y[i] = float((1 - w) * y[i] + w * env * G(rng));
+			for (long i = start; i < Nl; ++i) {
+				const double env = scale * std::exp(-decay * (double(i) - t_ref));
+				const double wb = i < j0 ? double(i - start) / double(j0 - start) : 1.0;
+				y[std::size_t(i)] = float((1 - wb) * y[std::size_t(i)] + wb * env * raw[std::size_t(i - start)]);
 			}
 		}
 	}
@@ -191,7 +276,9 @@ std::vector<double> lowpass(double fc, double rate, int M) {
 
 Response impulse_response(const Shoebox& room, const Point& s, const std::vector<Capsule>& caps, double rate, double length,
                           double tail_from, int max_order, unsigned seed, const Air& air) {
-	return band_response(room, Pose{ s }, [](const Point&) { return 1.0; }, caps, rate, length, tail_from, max_order, seed, air);
+	check_inputs(room, s, caps, rate, length, tail_from, max_order);
+	std::vector<std::vector<double>> field;
+	return band_response(room, Pose{ s }, [](const Point&) { return 1.0; }, caps, rate, length, tail_from, max_order, seed, air, field);
 }
 
 namespace {
@@ -204,12 +291,15 @@ Response banded(const std::vector<double>& edges, const std::function<Shoebox(st
                 const std::vector<Capsule>& caps, double rate, double length, double tail_from, int max_order, unsigned seed,
                 const Air& air) {
 	const std::size_t B = edges.size() + 1;
+	std::vector<std::vector<double>> field;  // the tail's noise, shared by every band
 	if (B == 1) {
-		Response r = band_response(room_of(0), pose, emit_of(0), caps, rate, length, tail_from, max_order, seed, air);
+		Response r = band_response(room_of(0), pose, emit_of(0), caps, rate, length, tail_from, max_order, seed, air, field);
 		r.band_t60 = { r.t60 };
 		return r;
 	}
-	const int M = 256;
+	// long enough to resolve the lowest band: about 4 periods of its edge either side, and never coarser than
+	// that for 125 Hz, so splitting the same bands at different edges gives the same filters
+	const int M = std::max(256, int(std::ceil(4.0 * rate / std::min(edges.front(), 125.0))));
 	std::vector<std::vector<double>> lp;
 	for (double e : edges) lp.push_back(lowpass(e, rate, M));
 	Response out;
@@ -219,8 +309,8 @@ Response banded(const std::vector<double>& edges, const std::function<Shoebox(st
 		if (b == B - 1) fb[std::size_t(M)] = 1.0;
 		if (b < B - 1) for (std::size_t i = 0; i < fb.size(); ++i) fb[i] += lp[b][i];
 		if (b > 0) for (std::size_t i = 0; i < fb.size(); ++i) fb[i] -= lp[b - 1][i];
-		const Response r = band_response(room_of(b), pose, emit_of(b), caps, rate, length, tail_from, max_order, seed,
-		                                 air);  // same seed: the same tail noise in every band
+		const Response r = band_response(room_of(b), pose, emit_of(b), caps, rate, length, tail_from, max_order, seed, air,
+		                                 field);  // the same tail noise in every band
 		if (b == 0) { out.channels.assign(r.channels.size(), std::vector<float>(r.channels[0].size(), 0.0f)); out.images = r.images; out.t60 = r.t60; }
 		out.band_t60.push_back(r.t60);
 		for (std::size_t k = 0; k < r.channels.size(); ++k) {
@@ -243,6 +333,7 @@ double centre_of(const std::vector<double>& edges, std::size_t b) {
 
 Response impulse_response(const Shoebox& room, const Pose& pose, const Directivity& dir, const std::vector<Capsule>& caps,
                           double rate, double length, double tail_from, int max_order, unsigned seed, const Air& air) {
+	check_inputs(room, pose.position, caps, rate, length, tail_from, max_order);
 	Response r = banded(dir.edges, [&](std::size_t) { return room; },
 	                    [&](std::size_t b) { return std::function<double(const Point&)>([&dir, b, fc = dir.centre(b)](const Point& d) { return dir.gain(b, fc, d); }); },
 	                    pose, caps, rate, length, tail_from, max_order, seed, air);
@@ -255,6 +346,7 @@ Response impulse_response(const Shoebox& room, const Absorption& walls, const Po
                           const std::vector<Capsule>& caps, double rate, double length, double tail_from, int max_order,
                           unsigned seed, const Air& air) {
 	check(walls);
+	check_inputs(room, pose.position, caps, rate, length, tail_from, max_order);
 	std::vector<double> edges = walls.edges;
 	edges.insert(edges.end(), dir.edges.begin(), dir.edges.end());
 	std::sort(edges.begin(), edges.end());
@@ -283,20 +375,29 @@ double Directivity::centre(std::size_t b) const {
 Directivity Directivity::omni() { return { {}, [](std::size_t, double, const Point&) { return 1.0; } }; }
 
 Directivity Directivity::normalized() const {
-	// mean square over the sphere on a Fibonacci lattice of 4000 directions
-	const int n = 4000;
-	std::vector<double> scale;
-	for (std::size_t b = 0; b < bands(); ++b) {
-		double s = 0.0;
-		for (int i = 0; i < n; ++i) {
-			const double z = 1.0 - (2.0 * i + 1.0) / n, r = std::sqrt(1.0 - z * z), ph = i * PI * (3.0 - std::sqrt(5.0));
-			const double g = gain(b, centre(b), { r * std::cos(ph), r * std::sin(ph), z });
-			s += g * g;
-		}
-		scale.push_back(s > 0.0 ? 1.0 / std::sqrt(s / n) : 1.0);
-	}
+	// Normalized at the frequency actually asked for (a merged band may ask at another centre than the
+	// pattern's own). The scale, the mean square over the sphere on a Fibonacci lattice of 4000 directions,
+	// is worked out once per (band, frequency) and kept; the lock lets threads share one pattern.
+	struct Cache { std::mutex m; std::map<std::pair<std::size_t, double>, double> scale; };
 	auto g0 = gain;
-	return { edges, [g0, scale](std::size_t b, double fc, const Point& d) { return scale[b] * g0(b, fc, d); } };
+	auto cache = std::make_shared<Cache>();
+	return { edges, [g0, cache](std::size_t b, double fc, const Point& d) {
+		std::unique_lock<std::mutex> lock(cache->m);
+		double& scale = cache->scale[{ b, fc }];
+		if (scale == 0.0) {
+			const int n = 4000;
+			double s = 0.0;
+			for (int i = 0; i < n; ++i) {
+				const double z = 1.0 - (2.0 * i + 1.0) / n, r = std::sqrt(1.0 - z * z), ph = i * PI * (3.0 - std::sqrt(5.0));
+				const double g = g0(b, fc, { r * std::cos(ph), r * std::sin(ph), z });
+				s += g * g;
+			}
+			scale = s > 0.0 ? 1.0 / std::sqrt(s / n) : 1.0;
+		}
+		const double k = scale;
+		lock.unlock();
+		return k * g0(b, fc, d);
+	} };
 }
 
 Directivity piston(double a, const Air& air, double ka_max) {
@@ -306,12 +407,12 @@ Directivity piston(double a, const Air& air, double ka_max) {
 		const double cost = std::clamp(d.x, -1.0, 1.0), theta = std::acos(cost);
 		const double rear = 1.0 / std::sqrt(1.0 + ka * ka);
 		const double w = 1.0 - (1.0 - rear) * std::max(0.0, -cost);
-		return std::abs(acoustics::piston_directivity(ka, theta)) * w;
+		return acoustics::piston_directivity(ka, theta) * w;  // signed: side lobes alternate in polarity
 	} };
 }
 
 Directivity dipole() {
-	return { { 500.0, 2000.0, 8000.0 }, [](std::size_t, double, const Point& d) { return std::abs(d.z); } };
+	return { { 500.0, 2000.0, 8000.0 }, [](std::size_t, double, const Point& d) { return d.z; } };
 }
 
 } // namespace audphys::room

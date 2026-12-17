@@ -2,7 +2,11 @@
 #include "audphys/room.hpp"
 #include "audphys/fourier.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <numbers>
 #include <cstdio>
 #include <vector>
@@ -280,4 +284,121 @@ TEST(room_directivity_patterns) {
 	double lo = 0, hi = 0;
 	for (std::size_t k = 0; k < X.size(); ++k) { const double f = k * RATE / x.size(); (f < 400 ? lo : (f > 700 ? hi : lo)) += std::norm(X[k]) * (f < 400 || f > 700); }
 	CHECK(hi / lo < 1e-3);
+}
+
+// ---- input checks and edge cases ----
+
+TEST(room_rejects_bad_input) {
+	const Shoebox r = uniform(6, 5, 3, 0.2);
+	const Point s{ 2, 2, 1.5 };
+	const std::vector<Capsule> mic{ { { 4, 3, 1.6 }, { 1, 0, 0 }, 0.0 } }, none;
+	auto throws = [](auto f) { try { f(); } catch (const std::invalid_argument&) { return true; } return false; };
+	CHECK(throws([&] { impulse_response(r, s, none, RATE, 0.1); }));
+	CHECK(throws([&] { impulse_response(r, Pose{ s }, piston(0.1), none, RATE, 0.1); }));
+	CHECK(throws([&] { impulse_response(r, Absorption::flat(r), Pose{ s }, piston(0.1), none, RATE, 0.1); }));
+	CHECK(throws([&] { impulse_response(r, s, mic, RATE, 0.3, 0.0); }));
+	CHECK(throws([&] { impulse_response(r, s, mic, RATE, 0.3, 0.005); }));  // before the direct sound arrives
+	CHECK(throws([&] { impulse_response(r, s, mic, 0.0, 0.3); }));
+	CHECK(throws([&] { impulse_response(r, s, mic, RATE, 0.0); }));
+	CHECK(throws([&] { impulse_response(r, s, mic, RATE, 0.3, 0.25, -1); }));
+	CHECK(throws([&] { impulse_response(r, s, { { { 4, 3, 1.6 }, { 1, 0, 0 }, 2.0 } }, RATE, 0.3); }));
+	CHECK(throws([&] { impulse_response(r, Point{ 7, 2, 1.5 }, mic, RATE, 0.3); }));
+	CHECK(throws([&] { impulse_response(r, s, { { { 4, 3, -0.1 }, { 1, 0, 0 }, 0.0 } }, RATE, 0.3); }));
+	// a short tail_from that still follows the direct sound: accepted, and every sample is a number
+	const auto ir = impulse_response(r, s, mic, RATE, 0.3, 0.012);
+	bool finite = true;
+	for (float v : ir.channels[0]) finite = finite && std::isfinite(v);
+	CHECK(finite);
+}
+
+TEST(room_lossless_reverberation_is_infinite) {
+	CHECK(eyring_t60(uniform(6, 5, 3, 0.0)) == std::numeric_limits<double>::infinity());
+	CHECK(sabine_t60(uniform(6, 5, 3, 0.0)) == std::numeric_limits<double>::infinity());
+}
+
+TEST(room_max_order_counts_bounces) {
+	// at most one bounce per axis: for each axis no bounce, the 0 wall or the L wall, 3 x 3 x 3 images
+	const auto ir = impulse_response(uniform(6, 5, 3, 0.1), Point{ 2, 2, 1.5 }, { { { 4, 3, 1.6 }, { 1, 0, 0 }, 0.0 } }, RATE, 0.2, 0.2, 1);
+	CHECK(ir.images == 27);
+}
+
+TEST(room_low_bands_are_separated) {
+	// the 125-250 Hz band fully absorbing, the bands either side barely: late in the response almost
+	// nothing is left between 125 and 250 Hz, while both neighbours ring on
+	const double rate = 16000;
+	const Shoebox size{ 5, 4, 3, {} };
+	const std::array<double, 6> hard{ 0.05, 0.05, 0.05, 0.05, 0.05, 0.05 }, dead{ 1, 1, 1, 1, 1, 1 };
+	const Absorption walls{ { 125, 250 }, { hard, dead, hard } };
+	const auto ir = impulse_response(size, walls, Pose{ { 1.3, 1.1, 1.2 } }, Directivity::omni(), { { { 3.6, 2.7, 1.7 }, { 1, 0, 0 }, 0.0 } }, rate, 0.9, 0.1);
+	const std::size_t a = std::size_t(0.3 * rate);
+	std::vector<double> late(ir.channels[0].begin() + long(a), ir.channels[0].end());
+	for (std::size_t i = 0; i < late.size(); ++i) {  // Blackman window: keeps the strong neighbours from leaking into the gap
+		const double x = 2 * std::numbers::pi * double(i) / double(late.size() - 1);
+		late[i] *= 0.42 - 0.5 * std::cos(x) + 0.08 * std::cos(2 * x);
+	}
+	const auto X = fourier::rfft(late);
+	auto band = [&](double lo, double hi) {
+		double e = 0; int n = 0;
+		for (std::size_t k = 0; k < X.size(); ++k) { const double f = k * rate / late.size(); if (f >= lo && f <= hi) { e += std::norm(X[k]); ++n; } }
+		return e / n;
+	};
+	const double mid = band(160, 195), below = band(50, 80), above = band(330, 400);
+	printf("    late power 160-195 Hz vs 50-80 Hz: %.1f dB, vs 330-400 Hz: %.1f dB\n", 10 * std::log10(mid / below), 10 * std::log10(mid / above));
+	CHECK(mid < 1e-4 * below && mid < 1e-4 * above);  // below -40 dB
+}
+
+TEST(room_normalized_at_asked_frequency) {
+	// a piston asked at the centres of bands merged with octave walls keeps unit mean power
+	const auto p = piston(0.15).normalized();
+	for (double fc : { 177.0, 354.0, 707.0, 1414.0, 2828.0, 5657.0 }) {
+		const std::size_t b = std::size_t(std::upper_bound(p.edges.begin(), p.edges.end(), fc) - p.edges.begin());
+		const int n = 2000;
+		double s = 0;
+		for (int i = 0; i < n; ++i) {
+			const double z = 1.0 - (2.0 * i + 1.0) / n, rr = std::sqrt(1.0 - z * z), ph = i * 2.399963229728653;
+			const double g = p.gain(b, fc, { rr * std::cos(ph), rr * std::sin(ph), z });
+			s += g * g;
+		}
+		CHECK_NEAR(s / n, 1.0, 1e-2);
+	}
+}
+
+TEST(room_dipole_back_is_opposite_polarity) {
+	// a vertical dipole, a mic straight above, only the floor reflecting: the direct sound leaves upward
+	// (positive), the floor reflection leaves downward (negative) and arrives 1/3 as strong
+	const Shoebox r{ 4, 4, 3, { 1, 1, 1, 1, 0, 1 } };
+	const auto ir = impulse_response(r, Pose{ { 2, 2, 1 } }, dipole(), { { { 2, 2, 2 }, { 1, 0, 0 }, 0.0 } }, RATE, 0.02, 0.02);
+	auto peak = [&](double R) {  // the pulse's size (root of its energy) with the sign of its largest sample
+		const long c = std::lround(R / 343.0 * RATE);
+		double best = 0, e = 0;
+		for (long i = c - 12; i <= c + 12; ++i) {
+			const double v = ir.channels[0][std::size_t(i)];
+			e += v * v;
+			if (std::abs(v) > std::abs(best)) best = v;
+		}
+		return std::copysign(std::sqrt(e), best);
+	};
+	const double direct = peak(1.0), floor = peak(3.0);
+	CHECK(direct > 0 && floor < 0);
+	CHECK_NEAR(-floor / direct, 1.0 / 3.0, 2e-2);
+}
+
+TEST(room_tail_is_one_diffuse_field) {
+	// coincident capsules hear the same tail; capsules 2-2.5 m apart hear nearly independent ones
+	const Shoebox r = uniform(7, 5, 3, 0.2);
+	const Point s{ 1.5, 2.0, 1.2 };
+	const std::vector<Capsule> caps{ { { 4.0, 2.5, 1.5 }, { 1, 0, 0 }, 0.0 }, { { 4.0, 2.5, 1.5 }, { 1, 0, 0 }, 0.0 }, { { 4.0, 0.5, 1.5 }, { 1, 0, 0 }, 0.0 },
+	                                  { { 6.5, 2.5, 1.5 }, { 1, 0, 0 }, 0.0 } };
+	const auto ir = impulse_response(r, s, caps, RATE, 0.5, 0.1);
+	auto corr = [&](std::size_t i, std::size_t j) {
+		double xy = 0, xx = 0, yy = 0;
+		for (std::size_t n = std::size_t(0.2 * RATE); n < ir.channels[0].size(); ++n) {
+			const double x = ir.channels[i][n], y = ir.channels[j][n];
+			xy += x * y; xx += x * x; yy += y * y;
+		}
+		return xy / std::sqrt(xx * yy);
+	};
+	printf("    tail correlation: coincident %.3f, 2 m apart %.3f, 2.5 m apart %.3f\n", corr(0, 1), corr(0, 2), corr(0, 3));
+	CHECK(corr(0, 1) > 0.95);
+	CHECK(std::abs(corr(0, 2)) < 0.1 && std::abs(corr(0, 3)) < 0.1);
 }

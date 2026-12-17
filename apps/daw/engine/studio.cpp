@@ -52,7 +52,12 @@ RoomResponse room_response(const RoomRequest& q) {
 	const double longest = *std::max_element(t60s.begin(), t60s.end());
 	const double length = std::fmin(6.0, std::fmax(0.3, 1.1 * longest + 0.1));
 	const auto& rad = radiation(q.instrument);
-	auto r = room::impulse_response(box, walls, room::Pose{ { q.sx, q.sy, q.sz }, q.yaw, rad.pitch }, rad.pattern, caps, RATE, length, 0.1, 60, q.seed);
+	// the tail's level comes from the reflections after the direct sound: start it at 0.1 s, or 30 ms after
+	// the farthest capsule hears the source in a large room
+	double far = 0.0;
+	for (const auto& cp : caps) far = std::fmax(far, std::hypot(cp.position.x - q.sx, cp.position.y - q.sy, cp.position.z - q.sz));
+	const double tail_from = std::fmax(0.1, far / Air{}.get_c() + 0.03);
+	auto r = room::impulse_response(box, walls, room::Pose{ { q.sx, q.sy, q.sz }, q.yaw, rad.pitch }, rad.pattern, caps, RATE, length, tail_from, 60, q.seed);
 	return { std::move(r.channels[0]), std::move(r.channels[1]), r.t60 };
 }
 

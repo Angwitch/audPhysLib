@@ -24,6 +24,7 @@
 // Walls may absorb differently in each frequency band (Absorption, below): carpet and curtains take the
 // treble, thin panels and windows resonate and take the bass. Each band then gets its own images and its
 // own tail, so the reverberation time differs from band to band.
+// A room with no absorption at all has an infinite reverberation time.
 // Not modelled: air absorption, scattering, absorption depending on the angle a sound arrives at.
 
 #include <array>
@@ -89,7 +90,8 @@ struct Directivity {
 // breaks into zones of about a bending wavelength that radiate side by side, so its beam stops
 // narrowing. ka is capped there (about 3 for wooden plates); the default leaves a rigid piston.
 Directivity piston(double radius, const Air& air = {}, double ka_max = 1e9);
-// A bar or plate vibrating along the source's z axis, small against the wavelength: a dipole |cos|.
+// A bar or plate vibrating along the source's z axis, small against the wavelength: a dipole cos, the
+// sound behind in opposite polarity to the sound ahead.
 Directivity dipole();
 
 struct Pose {
@@ -108,9 +110,12 @@ struct Response {
 };
 
 // Impulse response from `source` to each capsule, `length` seconds long. Image sources whose sound
-// arrives before tail_from (and at most max_order bounces away per axis) are summed exactly, each placed
-// with a windowed-sinc fractional delay; the rest is the statistical tail. seed: tail noise (decorrelated
-// between capsules).
+// arrives before tail_from (and with at most max_order bounces on each axis) are summed exactly, each placed
+// with a windowed-sinc fractional delay; the rest is the statistical tail. The tail is one diffuse field of
+// noise plane waves from random directions (seed) that every capsule hears through its own pattern and at
+// its own position: coincident capsules share it, spaced ones decorrelate with frequency.
+// Source and capsules must be inside the room, and tail_from must come after the direct sound reaches each
+// capsule: the reflections in between set the tail's level.
 Response impulse_response(const Shoebox& room, const Point& source, const std::vector<Capsule>& capsules, double rate,
                           double length, double tail_from = 0.25, int max_order = 60, unsigned seed = 1, const Air& air = {});
 

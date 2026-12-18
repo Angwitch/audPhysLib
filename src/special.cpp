@@ -136,22 +136,20 @@ double series_J(double v, double x) {
 	return prefix * sum;
 }
 
-// Large-x asymptotic form (A&S 9.2.28-9.2.30): J_v = M cos(theta), Y_v = M sin(theta)
-void asymptotic_JY(double v, double x, double& J, double& Y) {
-	double mu = 4.0 * v * v;
-	double s  = 1.0 / ((2.0 * x) * (2.0 * x));
-	double M2 = 1.0 + (mu - 1.0) / 2.0 * s
-	                + 1.0 * 3.0 * (mu - 1.0) * (mu - 9.0) / (2.0 * 4.0) * s * s
-	                + 1.0 * 3.0 * 5.0 * (mu - 1.0) * (mu - 9.0) * (mu - 25.0) / (2.0 * 4.0 * 6.0) * s * s * s;
-	double M  = std::sqrt(2.0 / (PI * x) * M2);
-	double t  = 1.0 / (4.0 * x);
-	double theta = x - (0.5 * v + 0.25) * PI
-	             + (mu - 1.0) / 2.0 * t
-	             + (mu - 1.0) * (mu - 25.0) / 6.0 * t * t * t
-	             + (mu - 1.0) * (mu * mu - 114.0 * mu + 1073.0) / 5.0 * std::pow(t, 5)
-	             + (mu - 1.0) * (5.0 * mu * mu * mu - 1535.0 * mu * mu + 54703.0 * mu - 375733.0) / 14.0 * std::pow(t, 7);
-	J = M * std::cos(theta);
-	Y = M * std::sin(theta);
+// e^{-x} I_v(x) by its power series, every term positive (no cancellation):
+//   I_v(x) = (x/2)^v sum_k (x^2/4)^k / (k! Gamma(v+k+1))
+// Used where x is small or below the order. There the Wronskian route subtracts two numbers of size
+// v/x to get one of size 1, and loses about log10(v/x) digits (8 at v = 0.5, x = 1e-8).
+double series_I_scaled(double v, double x) {
+	const double prefix = std::exp(v * std::log(0.5 * x) - std::lgamma(v + 1.0) - x);
+	const double q = 0.25 * x * x;
+	double term = 1.0, sum = 1.0;
+	for (int k = 1; k < MAXIT; ++k) {
+		term *= q / (k * (v + k));
+		sum += term;
+		if (term < EPS * sum) break;
+	}
+	return prefix * sum;
 }
 
 // Steed's method for J_v and Y_v together (v >= 0, x > 0)
@@ -272,11 +270,58 @@ void steed_JY(double v, double x, double& Jv, double& Yv) {
 	Yv = Ymu;
 }
 
+// Hankel's asymptotic expansion (A&S 9.2.5-9.2.10) for 0 <= v < 2 and x >= 25:
+//     J_v = sqrt(2/(pi x)) (P cos chi - Q sin chi),   Y_v = sqrt(2/(pi x)) (P sin chi + Q cos chi)
+//     chi = x - (v/2 + 1/4) pi,   P - iQ ~ sum_k (-i)^k a_k / x^k,   a_k = prod_{j<=k} (4v^2 - (2j-1)^2) / (k! 8^k)
+// summed until the terms stop shrinking (for these v and x the smallest is far below rounding).
+// cos chi and sin chi are formed from cos x and sin x of the exact x: computing chi itself would round
+// it to the spacing of doubles near x, an error of x * eps in the phase.
+void hankel_JY(double v, double x, double& J, double& Y) {
+	const double mu = 4.0 * v * v;
+	double P = 1.0, Q = 0.0, term = 1.0, last = 1.0;
+	for (int k = 1; k < 200; ++k) {
+		const double next = term * (mu - (2.0 * k - 1.0) * (2.0 * k - 1.0)) / (k * 8.0 * x);
+		if (std::fabs(next) >= last && k > 2) break;  // asymptotic: stop at the smallest term
+		term = next;
+		last = std::fabs(term);
+		switch (k % 4) {              // (-i)^k: -i, -1, +i, +1  ->  Q +=, P -=, Q -=, P +=
+		case 1: Q += term; break;
+		case 2: P -= term; break;
+		case 3: Q -= term; break;
+		case 0: P += term; break;
+		}
+		if (last < 1e-17) break;
+	}
+	const double c = (0.5 * v + 0.25) * PI, cc = std::cos(c), sc = std::sin(c);
+	const double cx = std::cos(x), sx = std::sin(x);
+	const double cchi = cx * cc + sx * sc, schi = sx * cc - cx * sc;
+	const double M = std::sqrt(2.0 / (PI * x));
+	J = M * (P * cchi - Q * schi);
+	Y = M * (P * schi + Q * cchi);
+}
+
+// x >= 25 and x > v: Hankel's expansion at orders mu and mu + 1 (mu = v - floor v), then forward
+// recurrence  C_{w+1} = (2w/x) C_w - C_{w-1}  up to v, for J and Y alike. Below the turning point
+// (order < x) neither solution dominates, so the recurrence is stable for both; it costs O(v), where
+// Steed's continued fraction needs O(x) terms.
+void large_x_JY(double v, double x, double& J, double& Y) {
+	const int n = static_cast<int>(std::floor(v));
+	const double mu = v - n;
+	double J0, Y0, J1, Y1;
+	hankel_JY(mu, x, J0, Y0);
+	if (n == 0) { J = J0; Y = Y0; return; }
+	hankel_JY(mu + 1.0, x, J1, Y1);
+	for (int k = 1; k < n; ++k) {
+		const double w = 2.0 * (mu + k) / x;
+		const double J2 = w * J1 - J0, Y2 = w * Y1 - Y0;
+		J0 = J1; J1 = J2; Y0 = Y1; Y1 = Y2;
+	}
+	J = J1; Y = Y1;
+}
+
 // J_v(x), Y_v(x) for v >= 0, x > 0, choosing the method by regime
 void JY_positive(double v, double x, double& J, double& Y, bool need_Y) {
-	// The 4-term asymptotic series is only good to ~1e-8 near x = 25 (checked against scipy), so it is
-	// kept for very large x, where Steed's continued fraction would need O(x) iterations.
-	if (x > 1000.0 && x > v * v) { asymptotic_JY(v, x, J, Y); return; }
+	if (x >= 25.0 && x > v) { large_x_JY(v, x, J, Y); return; }
 	if (!need_Y && (x < 1.0 || v > 0.25 * x * x)) { J = series_J(v, x); Y = 0.0; return; }
 	steed_JY(v, x, J, Y);
 }
@@ -454,7 +499,8 @@ double bessel(double v, double z) {
 	if (x == 0.0) {
 		if (v == 0.0) return 1.0;
 		if (v > 0.0 || v_int) return 0.0;
-		return std::numeric_limits<double>::infinity();   // J_{-v}(0) diverges for non-integer v
+		// J_{-v}(x) ~ (x/2)^{-v} / Gamma(1 - v) diverges for non-integer v, with the sign of Gamma(1 - v)
+		return std::copysign(std::numeric_limits<double>::infinity(), std::tgamma(1.0 - av));
 	}
 
 	if (v >= 0.0) {
@@ -478,8 +524,16 @@ double bessel(double v, double z) {
 
 double neumann(double v, double x) {
 	if (std::isnan(v) || std::isnan(x) || x < 0.0) return std::numeric_limits<double>::quiet_NaN();
-	if (x == 0.0) return -std::numeric_limits<double>::infinity();
 	const double av = std::fabs(v);
+	if (x == 0.0) {
+		// Y_v(x) -> -inf for v >= 0. For v < 0 the reflection formulas below decide:
+		// Y_{-n} = (-1)^n Y_n; at half-integers Y_{-v} = +-J_v -> 0; otherwise cos(v pi) Y_v dominates.
+		const double inf = std::numeric_limits<double>::infinity();
+		if (v >= 0.0) return -inf;
+		if (is_integer(av)) return (std::fmod(av, 2.0) != 0.0) ? inf : -inf;
+		if (cospi(av) == 0.0) return 0.0;
+		return std::copysign(inf, -cospi(av));
+	}
 	double J, Y;
 	JY_positive(av, x, J, Y, true);
 	if (v >= 0.0) return Y;
@@ -489,8 +543,8 @@ double neumann(double v, double x) {
 
 
 std::vector<double> bessel_zeros(std::size_t m, std::size_t count) {
-	// Walk along x in steps of 1 looking for sign changes of J_m (consecutive zeros are
-	// more than pi apart, so no step can skip one), then bisect each bracket.
+	// Walk along x in steps of 1 looking for sign changes of J_m (consecutive zeros are about pi
+	// apart, never closer than 2.4, so no step holds two), then refine each bracket with Brent.
 	std::vector<double> zeros;
 	zeros.reserve(count);
 	const double fm = static_cast<double>(m);
@@ -515,12 +569,14 @@ double bessel_i_scaled(double v, double x) {
 		const double s = (std::fmod(std::fabs(v), 2.0) != 0.0) ? -1.0 : 1.0;  // I_n(-x) = (-1)^n I_n(x)
 		return s * bessel_i_scaled(v, -x);
 	}
+	const double av = std::fabs(v);
 	if (x == 0.0) {
 		if (v == 0.0) return 1.0;
 		if (v > 0.0 || v_int) return 0.0;
-		return std::numeric_limits<double>::infinity();
+		// I_{-v}(x) ~ (x/2)^{-v} / Gamma(1 - v), as for J
+		return std::copysign(std::numeric_limits<double>::infinity(), std::tgamma(1.0 - av));
 	}
-	const double av = std::fabs(v);
+	if ((v >= 0.0 || v_int) && (x <= 2.0 || x <= av)) return series_I_scaled(av, x);
 	double I, K;
 	IK_scaled(av, x, I, K);
 	if (v >= 0.0 || v_int) return I;                  // I_{-n} = I_n

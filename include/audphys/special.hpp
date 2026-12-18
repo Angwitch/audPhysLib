@@ -7,8 +7,10 @@
 //   radiation  J_1 and the Struve function H_1 (impedance of a baffled piston)
 //   cylinders  Y_v, K_v (outgoing / evanescent waves)
 //
-// Accuracy (checked against scipy.special by verification/verify_scipy.py): about 1e-12 relative,
-// measured against the function's envelope where it oscillates.
+// Accuracy, checked against mpmath at 40 digits over orders -20.5 .. 500 and x from 1e-8 to 2.5e5
+// (about 10,000 points): typically 1e-15, worst ~1e-11, measured against the function's envelope
+// where it oscillates and relative elsewhere. The worst cases are J far into its decaying tail
+// (J_500(100) ~ 1e-287) and I_v near x ~ v for v ~ 500. Struve H_0..H_6: worst 2e-14.
 
 #include <cstddef>
 #include <vector>
@@ -19,7 +21,9 @@ namespace audphys::special {
 // Negative x needs integer v (NaN otherwise).
 double bessel(double v, double x);
 // Bessel function of the second kind (Neumann), Y_v(x) = (J_v(x) cos(v pi) - J_{-v}(x)) / sin(v pi),
-// limit taken for integer v. Defined for x > 0: -inf at x = 0, NaN for x < 0.
+// limit taken for integer v. Defined for x >= 0 (NaN for x < 0); at x = 0 the limit x -> 0+:
+// -inf for v >= 0, and for negative orders whatever the reflection gives (+inf, -inf, or 0 at
+// half-integers).
 double neumann(double v, double x);
 // First `count` positive zeros of J_m, in increasing order
 std::vector<double> bessel_zeros(std::size_t m, std::size_t count);

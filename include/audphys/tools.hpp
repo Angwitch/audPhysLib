@@ -1,6 +1,9 @@
 #pragma once
 #include <cmath>
 #include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -171,7 +174,9 @@ inline double fromAngular(double w) { return w / (2.0 * std::numbers::pi); }  //
 // P_n and its derivative come from Bonnet's recurrence
 //     (k+1) P_{k+1}(x) = (2k+1) x P_k(x) - k P_{k-1}(x),   P_n'(x) = n (x P_n - P_{n-1}) / (x^2 - 1)
 // Weights: w_i = 2 / ((1 - x_i^2) P_n'(x_i)^2).
-inline void gauss_legendre_nodes(std::size_t n, std::vector<double>& x, std::vector<double>& w) {
+// The Newton solve costs O(n^2), more than the integral itself, so each rule is computed once and
+// kept (gauss_legendre_rule below); this function does the computing.
+inline void gauss_legendre_compute(std::size_t n, std::vector<double>& x, std::vector<double>& w) {
 	x.assign(n, 0.0);
 	w.assign(n, 0.0);
 	for (std::size_t i = 0; i < (n + 1) / 2; ++i) {  // nodes are symmetric: find half, mirror the rest
@@ -195,13 +200,42 @@ inline void gauss_legendre_nodes(std::size_t n, std::vector<double>& x, std::vec
 	}
 }
 
+struct GaussLegendreRule { std::vector<double> x, w; };
+
+// The n-point rule, computed on first use and kept for the rest of the program. One cache for the
+// whole program (an inline function's statics are shared by every file), locked so that threads
+// rendering at once can share it. Rules above 4096 points are computed each time instead of kept
+// (each kept rule holds 16 n bytes). Shared ownership: a rule handed out stays valid however many
+// others are asked for meanwhile, by this thread (an integrand that integrates) or another.
+inline std::shared_ptr<const GaussLegendreRule> gauss_legendre_rule(std::size_t n) {
+	auto make = [n] {
+		auto r = std::make_shared<GaussLegendreRule>();
+		gauss_legendre_compute(n, r->x, r->w);
+		return std::shared_ptr<const GaussLegendreRule>(std::move(r));
+	};
+	if (n > 4096) return make();
+	static std::mutex lock;
+	static std::map<std::size_t, std::shared_ptr<const GaussLegendreRule>> cache;
+	std::lock_guard<std::mutex> guard(lock);
+	auto& kept = cache[n];
+	if (!kept) kept = make();
+	return kept;
+}
+
+// The n nodes and weights on [-1, 1], copied from the kept rule
+inline void gauss_legendre_nodes(std::size_t n, std::vector<double>& x, std::vector<double>& w) {
+	const auto r = gauss_legendre_rule(n);
+	x = r->x;
+	w = r->w;
+}
+
 // int_a^b f(x) dx with an n-point Gauss-Legendre rule
 template<class F>
 double gauss_legendre(F f, double a, double b, std::size_t n) {
-	std::vector<double> x, w;
-	gauss_legendre_nodes(n, x, w);
+	const auto rule = gauss_legendre_rule(n);
+	const GaussLegendreRule& r = *rule;
 	const double half = 0.5 * (b - a), mid = 0.5 * (a + b);
 	double sum = 0.0;
-	for (std::size_t i = 0; i < n; ++i) sum += w[i] * f(mid + half * x[i]);
+	for (std::size_t i = 0; i < n; ++i) sum += r.w[i] * f(mid + half * r.x[i]);
 	return half * sum;
 }

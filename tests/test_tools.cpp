@@ -65,3 +65,19 @@ TEST(gauss_legendre_nodes_converge) {
 		CHECK_ABS(x[0] + x[n - 1], 0.0, 1e-15);
 	}
 }
+
+TEST(gauss_legendre_rules_are_kept) {
+	// the same rule object comes back on every call, with the same nodes as a fresh computation
+	const auto a = gauss_legendre_rule(37), b = gauss_legendre_rule(37);
+	CHECK(a.get() == b.get());
+	std::vector<double> x, w;
+	gauss_legendre_compute(37, x, w);
+	CHECK(a->x == x && a->w == w);
+	gauss_legendre_nodes(37, x, w);
+	CHECK(a->x == x && a->w == w);
+	const auto big = gauss_legendre_rule(5000);  // large rules are computed, not kept
+	CHECK(big->x.size() == 5000 && big.get() != gauss_legendre_rule(5000).get());
+	// an integrand that itself integrates: the outer rule stays valid
+	const double I = gauss_legendre([](double y) { return gauss_legendre([y](double t) { return t * y; }, 0.0, 1.0, 9); }, 0.0, 2.0, 11);
+	CHECK_NEAR(I, 1.0, 1e-14);  // int_0^2 y/2 dy
+}

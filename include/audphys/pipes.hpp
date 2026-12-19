@@ -93,23 +93,24 @@
 // Every C_n > 0, so every mode is passive (Re Z >= 0 at all frequencies): the pipe can absorb a reed's
 // energy but never supply it.
 //
-// Known limitation. Each mode is fitted to its own peak in isolation, so where peaks overlap the sum of
-// modes overshoots: the clarinet bore (0.57 m, 7.5 mm) to 8 kHz has peak 1 exact, peaks 2-10 within 1%,
-// the top peak +16%, and the troughs between peaks +8% (first) to +190% (top); 3.6 dB rms over the band.
-// For a lossless pipe the expansion is exact with ALL modes (Mittag-Leffler: tan kL is a sum of such
-// terms with equal C_n), so most of the trough error is the missing tail of modes above omega_max, which
-// in band acts as an inertance j w M_tail. Tried (scratch harness, not in the library):
-//   - one fitted far mode standing for that tail: 3.6 -> 0.9 dB rms in the frequency domain, but a mode
-//     above the Nyquist frequency has no effect in time-stepping (checked at 48 and 96 kHz), and below it
-//     helps little;
-//   - all C_n solved together by positivity-constrained least squares, first peaks weighted: higher peaks
-//     then undershoot (clarinet peak 27: -45%);
-//   - fitting only the peaks that stay distinct: small gains, fewer modes.
+// Overlap. Fitted one at a time, the modes overshoot where peaks overlap: each lower mode adds a
+// spring-like (negative) reactance at a higher peak, and nothing cancels it, because the modes above
+// omega_max are missing. For the lossless pipe the expansion is exact with all modes (Mittag-Leffler:
+// tan kL is a sum of such terms, C_n = 2 Z0 c / L' for every n), and far below their frequencies the
+// left-out modes act together as an inertance j w M_tail, M_tail = C sum_{n > N} 1 / w_n^2 (0.3-6% of
+// the column's rho L' / S in the pipes tried). So the fit then
+//   1. adds M_tail back, as the model's residual flexibility (static compliance = sum C_n / w_n^2 + M_tail,
+//      so ModalBank's residual, static minus the kept modes, is exactly M_tail; a model truncated further
+//      picks up what it drops), and
+//   2. rescales every C_n by |Z_in| / |model| at its own peak until the whole sum, tail included, matches
+//      every peak exactly (factors stay positive: every mode, and the tail, stay passive).
+// Clarinet bore (0.57 m, 7.5 mm) to 8 kHz, against the exact Z_in over the band: 3.6 -> 1.3 dB rms, every
+// peak exact (top peak was +16%); a long narrow bore (1.5 m, 3 mm) 3.3 -> 0.7 dB. In a simulation the Reed
+// hears the tail (Exciter::feels_residual_rate): driven with a sinusoidal flow at 48 kHz, the clarinet
+// bore's pressure is 0.89 dB rms from exact up to 7 kHz (was 2.8 dB). What remains is mostly the time
+// step: troughs high in the band stay too high at 48 kHz (+29% at 3 kHz, +11% at 192 kHz).
 // Fitting peaks and troughs exactly would need complex mode strengths (pressure from q as well as q'),
-// which ModalModel does not have and which can break passivity. The promising route: the tail is what
-// ModalModel's static compliance and residual flexibility express (for an open far end G = rho L_eff / S,
-// the low-frequency inertance of the air column), once the Reed includes the residual term in the pressure
-// it solves for (p += r (U - U_prev) / dt).
+// which ModalModel does not have and which can break passivity.
 
 #include <complex>
 #include <cstddef>

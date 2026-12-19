@@ -5,6 +5,7 @@
 #include <complex>
 #include <numbers>
 #include <tuple>
+#include <vector>
 
 using namespace audphys;
 using Complex = std::complex<double>;
@@ -12,6 +13,17 @@ using Complex = std::complex<double>;
 namespace {
 const double PI = std::numbers::pi;
 const Air air;
+// A pipe's modal model as an impedance: its modes plus the residual inertance of the modes it left out
+// (static compliance minus the kept modes' zero-frequency share)
+Complex model_impedance(const ModalModel& m, double w) {
+	Complex Z = 0.0;
+	double kept = 0.0;
+	for (std::size_t n = 0; n < m.count(); ++n) {
+		Z += Complex(0.0, w) / m.modal_mass(n) / Complex(m.omega(n) * m.omega(n) - w * w, 2.0 * m.decay_rate(n) * w);
+		kept += 1.0 / (m.modal_mass(n) * m.omega(n) * m.omega(n));
+	}
+	return Z + Complex(0.0, w * (m.static_compliance({}, {}) - kept));
+}
 
 ModalModel piston_mode(double w, double a) {  // one undamped mode moving the whole disc (shape 1)
 	return ModalModel({ w }, { 0.0 }, { 1.0 }, [a](std::size_t, const Point& p) { return std::hypot(p.x, p.y) <= a ? 1.0 : 0.0; });
@@ -161,10 +173,10 @@ TEST(acoustics_pipe_resonances) {
 	const auto mo = pipes::input_modal_model(open, 2.0 * PI * 1500.0);
 	for (std::size_t n = 0; n < mo.count(); ++n)
 		CHECK_NEAR(mo.omega(n) / (2.0 * PI), (2 * n + 1) * air.get_c() / (4.0 * (0.6 + 0.6133 * 0.0075)), 2e-2);
-	// each fitted mode reproduces the exact impedance peak; the wall loss alone sets the first width:
-	// a = c alpha for a closed pipe
+	// the model (all modes and the residual inertance together) reproduces every exact impedance peak;
+	// the wall loss alone sets the first width: a = c alpha for a closed pipe
 	for (std::size_t n = 0; n < mo.count(); ++n)
-		CHECK_NEAR(1.0 / (2.0 * mo.decay_rate(n) * mo.modal_mass(n)), std::abs(open.input_impedance(mo.omega(n))), 1e-9);
+		CHECK_NEAR(std::abs(model_impedance(mo, mo.omega(n))), std::abs(open.input_impedance(mo.omega(n))), 1e-9);
 	CHECK_NEAR(mc.decay_rate(0), air.get_c() * closed.wall_attenuation(mc.omega(0)), 1e-2);
 	// the sum of modes stays close to the exact impedance between peaks too
 	const double w = 2.0 * PI * 420.0;
@@ -268,7 +280,7 @@ TEST(acoustics_pipe_broad_peaks_are_fitted) {
 			CHECK(m.decay_rate(n) > 0.0);
 			CHECK(std::isfinite(m.modal_mass(n)) && m.modal_mass(n) > 0.0);
 		}
-		CHECK_NEAR(1.0 / (2.0 * m.decay_rate(0) * m.modal_mass(0)), std::abs(pipe.input_impedance(m.omega(0))), 1e-9);
+		CHECK_NEAR(std::abs(model_impedance(m, m.omega(0))), std::abs(pipe.input_impedance(m.omega(0))), 1e-9);
 	}
 	CHECK(std::isinf(pipes::Pipe(0.5, 0.01, End::Closed, air).end_impedance(1000.0).real()));
 }
@@ -301,4 +313,59 @@ TEST(acoustics_pipe_matches_benchmark_tubes) {
 	const pipes::Pipe open(0.180, 0.007, pipes::End::OpenUnflanged, bench);
 	const auto mo = pipes::input_modal_model(open, 2.0 * PI * 1000.0);
 	CHECK(std::abs(cents(mo.omega(0) / (2.0 * PI), 464.839)) < 1.0);
+}
+
+// Overlapping peaks (row 57): the modes above omega_max return as a residual inertance, every peak is
+// matched by the whole sum, and the Reed (or any exciter that feels the residual rate) hears the tail.
+namespace {
+struct DrivenFlow : Exciter {  // prescribed sinusoidal flow; records the pressure the way the Reed sees it
+	double w, U0;
+	std::vector<double> p;
+	DrivenFlow(Site s, double w_, double U) : Exciter(s), w(w_), U0(U) {}
+	double force(double t, double dt, double, double free_v, double, double gain_v) override {
+		const double U = U0 * std::sin(w * (t + dt));
+		p.push_back(free_v + gain_v * U);
+		return U;
+	}
+	bool feels_residual_rate() const override { return true; }
+};
+}
+
+TEST(acoustics_pipe_overlap_is_corrected) {
+	const pipes::Pipe pipe(0.57, 0.0075, pipes::End::OpenUnflanged, air);  // the clarinet bore
+	const double wmax = 2.0 * PI * 8000.0;
+	const auto m = pipes::input_modal_model(pipe, wmax);
+	double kept = 0.0;
+	for (std::size_t n = 0; n < m.count(); ++n) kept += 1.0 / (m.modal_mass(n) * m.omega(n) * m.omega(n));
+	const double tail = m.static_compliance({}, {}) - kept;
+	CHECK(tail > 0.0);  // an inertance: passive
+	// frequency domain, over the band: was 3.6 dB rms with isolated peaks and no tail
+	double e2 = 0.0;
+	int N = 0;
+	for (double w = 0.02 * wmax; w <= wmax; w += wmax / 2000.0) {
+		const double d = 20.0 * std::log10(std::abs(model_impedance(m, w)) / std::abs(pipe.input_impedance(w)));
+		e2 += d * d;
+		++N;
+	}
+	CHECK(std::sqrt(e2 / N) < 1.5);
+	// time domain at 48 kHz: the steady pressure under a sinusoidal flow, at the trough between peaks 3
+	// and 4 (+53% without the residual inertance) and at peaks 1 and 20, against the exact |Z_in|.
+	// (Troughs high in the band stay too high at this rate: +29% at 3 kHz, a time-step effect that
+	// shrinks with a higher sample rate.)
+	for (double w : { 0.5 * (m.omega(2) + m.omega(3)), m.omega(0), m.omega(19) }) {
+		const double fs = 48000.0;
+		Instrument ins(fs);
+		const auto part = ins.add_part(m);
+		auto& ex = ins.add<DrivenFlow>(ins.at(part, {}), w, 1e-6);
+		const std::size_t n = std::size_t(0.4 * fs), k0 = n - std::size_t(0.1 * fs);
+		for (std::size_t k = 0; k < n; ++k) ins.step();
+		double a = 0.0, b = 0.0;
+		for (std::size_t k = k0; k < n; ++k) {
+			const double t = double(k + 1) / fs;
+			a += ex.p[k] * std::sin(w * t);
+			b += ex.p[k] * std::cos(w * t);
+		}
+		const double amp = 2.0 * std::hypot(a, b) / double(n - k0) / 1e-6;
+		CHECK_NEAR(amp, std::abs(pipe.input_impedance(w)), 0.06);
+	}
 }

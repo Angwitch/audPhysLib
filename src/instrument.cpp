@@ -185,8 +185,9 @@ void Instrument::attach(std::unique_ptr<Exciter> e) {
 	const Site s = e->site();
 	check_site(s, "Instrument::add (exciter)");
 	const ModalBank& b = banks[s.part];
-	const double gy = b.gain_y(s.point, s.point) + b.residual_compliance(s.point, s.point), gv = b.gain_v(s.point, s.point);
-	active.push_back({ std::move(e), gy, gv });
+	const double gr = b.residual_compliance(s.point, s.point);
+	const double gy = b.gain_y(s.point, s.point) + gr, gv = b.gain_v(s.point, s.point);
+	active.push_back({ std::move(e), gy, gv, gr, 0.0, 0.0 });
 }
 
 void Instrument::retune(std::size_t part, double scale) {
@@ -196,7 +197,8 @@ void Instrument::retune(std::size_t part, double scale) {
 	for (auto& a : active) {
 		const Site s = a.e->site();
 		if (s.part != part) continue;
-		a.gy = b.gain_y(s.point, s.point) + b.residual_compliance(s.point, s.point);
+		a.gr = b.residual_compliance(s.point, s.point);
+		a.gy = b.gain_y(s.point, s.point) + a.gr;
 		a.gv = b.gain_v(s.point, s.point);
 	}
 	for (const auto& j : joints)
@@ -414,7 +416,14 @@ void Instrument::step() {
 	for (auto& a : active) {
 		const Site s = a.e->site();
 		ModalBank& b = banks[s.part];
-		const double F = a.e->force(t, dt(), b.predicted_displacement(s.point), b.predicted_velocity(s.point), a.gy, a.gv);
+		double free_v = b.predicted_velocity(s.point), gv = a.gv;
+		if (a.gr != 0.0 && a.e->feels_residual_rate()) {  // G dF/dt, F' ~ (3 F - 4 F_1 + F_2) / 2 dt
+			free_v -= a.gr * (4.0 * a.last - a.last2) / (2.0 * dt());
+			gv += 1.5 * a.gr / dt();
+		}
+		const double F = a.e->force(t, dt(), b.predicted_displacement(s.point), free_v, a.gy, gv);
+		a.last2 = a.last;
+		a.last = F;
 		if (F != 0.0) b.correct(s.point, F);
 	}
 

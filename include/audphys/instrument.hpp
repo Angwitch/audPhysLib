@@ -57,6 +57,15 @@ public:
 	virtual double force(double t, double dt, double free_y, double free_v, double gain_y, double gain_v) = 0;
 	// True once it will never push again; the Instrument then drops it.
 	virtual bool finished(double /*t*/) const { return false; }
+	// True for an exciter that couples through the velocity (the Reed: pressure, for a pipe). The part's
+	// residual flexibility G (the modes left out, ModalModel::set_static_compliance) then also moves the
+	// point at rate G dF/dt; the Instrument folds it into what force() is given, with the second-order
+	// backward difference dF/dt ~ (3 F - 4 F_1 + F_2) / 2 dt (F_1, F_2 the last two forces):
+	//     free_v -= G (4 F_1 - F_2) / (2 dt),   gain_v += 3 G / (2 dt)
+	// That form is passive (its real part is G (1 - cos w dt)^2 / dt >= 0) and closer in phase to the modal
+	// part than the plain (F - F_1) / dt. For a pipe G is the inertance of the modes above omega_max.
+	// Default false: those exciters see the modal velocity alone.
+	virtual bool feels_residual_rate() const { return false; }
 
 private:
 	Site where;
@@ -126,6 +135,7 @@ public:
 	Reed(Site s, double mouth_pressure, double closing_pressure, double open_area, double rho = 1.2);
 	void set_pressure(double pm) { p_m = pm; }
 	double force(double t, double dt, double free_y, double free_v, double gain_y, double gain_v) override;
+	bool feels_residual_rate() const override { return true; }
 	double flow() const { return U; }
 	double flow_of(double dp) const;  // the flow law above [m^3/s]
 private:
@@ -205,7 +215,8 @@ public:
 private:
 	struct Joint { Site a, b; double K, R; bool rigid; };
 	struct Pickup { Site s; Measure what; double gain; std::size_t channel; };
-	struct Active { std::unique_ptr<Exciter> e; double gy, gv; };
+	// gr: the residual flexibility at the exciter's point; last, last2: its forces on the two previous steps
+	struct Active { std::unique_ptr<Exciter> e; double gy, gv, gr = 0.0, last = 0.0, last2 = 0.0; };
 	// gr, gi: per-mode complex gain, computed at the part's frequency scale `scale`
 	struct Hearing { std::size_t part; std::vector<double> gr, gi; std::vector<double> line; std::size_t pos = 0; double scale = 1.0; };
 	struct Mic {

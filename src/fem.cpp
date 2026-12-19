@@ -184,8 +184,33 @@ std::vector<Edge> loop_edges(const std::vector<Edge>& e, const Mesh& m) {
 	for (int l : m.node_loop) loops = std::max(loops, l + 1);
 	if (e.empty()) return std::vector<Edge>(std::size_t(loops), Edge::Free);
 	if (e.size() == 1) return std::vector<Edge>(std::size_t(loops), e[0]);
-	if (e.size() < std::size_t(loops)) throw std::invalid_argument("fem: one edge condition per boundary loop (or a single one for all)");
+	if (e.size() != std::size_t(loops)) throw std::invalid_argument("fem: one edge condition per boundary loop (or a single one for all)");
 	return e;
+}
+
+// ---- Input checks (each names what is wrong) ----
+void require(bool ok, const char* what) { if (!ok) throw std::invalid_argument(what); }
+bool positive(double v) { return v > 0.0 && std::isfinite(v); }
+
+void check_common(double omega_max, double eta, const std::vector<Support>& supports, const std::vector<PointMass>& masses) {
+	require(positive(omega_max), "fem: omega_max must be > 0");
+	require(eta >= 0.0 && std::isfinite(eta), "fem: loss factor must be >= 0");
+	for (const auto& s : supports) require(s.stiffness >= 0.0, "fem: support stiffness must be >= 0 (infinite: held still)");
+	for (const auto& m : masses) require(m.mass >= 0.0 && std::isfinite(m.mass), "fem: point mass must be >= 0");
+}
+
+void check_mesh(const Mesh& m) {
+	require(!m.triangles.empty(), "fem: the mesh has no triangles");
+	require(m.node_loop.size() == m.nodes.size(), "fem: mesh node_loop must have one entry per node");
+	require(m.edge_loop.size() == m.boundary_edges.size(), "fem: mesh edge_loop must have one entry per boundary edge");
+	for (const auto& t : m.triangles) for (std::size_t v : t) require(v < m.nodes.size(), "fem: a triangle refers to a node that does not exist");
+}
+
+void check_material(const PlateMaterial& mt) {
+	require(positive(mt.density), "fem::Plate: density must be > 0");
+	require(positive(mt.Ex) && positive(mt.Ey), "fem::Plate: Young's moduli Ex, Ey must be > 0");
+	require(positive(mt.Gxy), "fem::Plate: shear modulus Gxy must be > 0");
+	require(1.0 - mt.nu_xy * mt.nu_xy * mt.Ey / mt.Ex > 0.0, "fem::Plate: Poisson's ratio too large (need 1 - nu_xy nu_yx > 0)");
 }
 
 std::size_t node_at(const Mesh& m, const Point& p) {
@@ -204,7 +229,7 @@ Solved solve_modes(const SparseSymmetric& K, const SparseSymmetric& M, double om
 	const std::size_t count = linalg::count_eigenvalues_below(K, M, lmax);
 	Solved out;
 	if (count == 0) return out;
-	const auto modes = linalg::lowest_modes(K, M, count, -1e-3 * lmax);
+	const auto modes = linalg::lowest_modes(K, M, count, -1e-3 * lmax, lmax);
 	if (modes.worst_residual > 1e-6) throw std::runtime_error("fem: eigen-solver did not converge");
 	for (std::size_t k = 0; k < modes.values.size(); ++k) {
 		const double lam = modes.values[k];
@@ -273,16 +298,36 @@ std::array<double, 9> PlateMaterial::bending(double h) const {
 	return { f * q11, f * q12, f * q16, f * q12, f * q22, f * q26, f * q16, f * q26, f * q66 };
 }
 
-Section Section::rectangle(double b, double h) { return { b * h, b * h * h * h / 12.0, 5.0 / 6.0 }; }
-Section Section::circle(double r) { return { PI * r * r, PI * r * r * r * r / 4.0, 6.0 / 7.0 }; }
-Section Section::tube(double ro, double ri) {
-	return { PI * (ro * ro - ri * ri), PI * (ro * ro * ro * ro - ri * ri * ri * ri) / 4.0, 0.53 };
+namespace {
+void check_nu(double nu) {
+	if (!(nu > -1.0 && nu < 0.5)) throw std::invalid_argument("fem::Section: Poisson's ratio must be in (-1, 0.5)");
+}
+}
+Section Section::rectangle(double b, double h, double nu) {
+	check_nu(nu);
+	if (!(b > 0.0 && h > 0.0)) throw std::invalid_argument("fem::Section::rectangle: width and height must be > 0");
+	return { b * h, b * h * h * h / 12.0, 10.0 * (1.0 + nu) / (12.0 + 11.0 * nu) };
+}
+Section Section::circle(double r, double nu) {
+	check_nu(nu);
+	if (!(r > 0.0)) throw std::invalid_argument("fem::Section::circle: radius must be > 0");
+	return { PI * r * r, PI * r * r * r * r / 4.0, 6.0 * (1.0 + nu) / (7.0 + 6.0 * nu) };
+}
+Section Section::tube(double ro, double ri, double nu) {
+	check_nu(nu);
+	if (!(ro > 0.0 && ri >= 0.0 && ri < ro)) throw std::invalid_argument("fem::Section::tube: need 0 <= inner radius < outer radius");
+	const double m = ri / ro, q = (1.0 + m * m) * (1.0 + m * m);
+	return { PI * (ro * ro - ri * ri), PI * (ro * ro * ro * ro - ri * ri * ri * ri) / 4.0,
+	         6.0 * (1.0 + nu) * q / ((7.0 + 6.0 * nu) * q + (20.0 + 12.0 * nu) * m * m) };
 }
 
 // ---- Membrane: 6-node triangles -------------------------------------------------------------------
 
 ModalModel modal_model(const Membrane& mem, double omega_max, double eta, bool keep_rigid) {
-	if (!(mem.tension > 0.0) || !mem.density) throw std::invalid_argument("fem::Membrane: need tension > 0 and a density");
+	require(positive(mem.tension), "fem::Membrane: tension must be > 0");
+	require(static_cast<bool>(mem.density), "fem::Membrane: needs a density");
+	check_common(omega_max, eta, mem.supports, mem.masses);
+	check_mesh(mem.mesh);
 	auto d = std::make_shared<Model2D>();
 	d->mesh = mem.mesh;
 	const Mesh& msh = d->mesh;
@@ -323,7 +368,9 @@ ModalModel modal_model(const Membrane& mem, double omega_max, double eta, bool k
 			double N[6], Nx[6], Ny[6];
 			e.shape(p, N);
 			e.gradient(p, Nx, Ny);
-			const double wT = q.w * A * mem.tension, wS = q.w * A * mem.density(p);
+			const double rho = mem.density(p);
+			require(positive(rho), "fem::Membrane: density must be > 0 everywhere");
+			const double wT = q.w * A * mem.tension, wS = q.w * A * rho;
 			for (int i = 0; i < 6; ++i)
 				for (int j = 0; j < 6; ++j) { Ke[i][j] += wT * (Nx[i] * Nx[j] + Ny[i] * Ny[j]); Me[i][j] += wS * N[i] * N[j]; }
 		}
@@ -350,7 +397,10 @@ ModalModel modal_model(const Membrane& mem, double omega_max, double eta, bool k
 // ---- Plate: Morley triangles ---------------------------------------------------------------------
 
 ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_rigid) {
-	if (!pl.thickness) throw std::invalid_argument("fem::Plate: need a thickness");
+	require(static_cast<bool>(pl.thickness), "fem::Plate: needs a thickness");
+	check_material(pl.material);
+	check_common(omega_max, eta, pl.supports, pl.masses);
+	check_mesh(pl.mesh);
 	auto d = std::make_shared<Model2D>();
 	d->mesh = pl.mesh;
 	const Mesh& msh = d->mesh;
@@ -402,6 +452,7 @@ ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_
 		for (const auto& q : triangle_rule()) {
 			const Point p{ q.l1 * a.x + q.l2 * b.x + q.l3 * c.x, q.l1 * a.y + q.l2 * b.y + q.l3 * c.y, 0 };
 			const double h = pl.thickness(p);
+			require(positive(h), "fem::Plate: thickness must be > 0 everywhere");
 			const auto D = pl.material.bending(h);
 			for (int i = 0; i < 9; ++i) Dint[std::size_t(i)] += q.w * A * D[std::size_t(i)];
 			double N[6];
@@ -488,14 +539,21 @@ struct BeamData {
 }
 
 ModalModel modal_model(const Beam& bm, double omega_max, double eta, bool keep_rigid) {
-	if (!(bm.length > 0.0) || !bm.section) throw std::invalid_argument("fem::Beam: need a length and a section");
-	if (!(eta >= 0.0)) throw std::invalid_argument("fem: loss factor must be >= 0");
+	require(positive(bm.length), "fem::Beam: length must be > 0");
+	require(static_cast<bool>(bm.section), "fem::Beam: needs a section");
+	require(positive(bm.E) && positive(bm.G), "fem::Beam: moduli E and G must be > 0");
+	require(positive(bm.density), "fem::Beam: density must be > 0");
+	check_common(omega_max, eta, bm.supports, bm.masses);
+	auto check_section = [](const Section& s) {
+		require(positive(s.area) && positive(s.inertia) && positive(s.shear_factor), "fem::Beam: section area, inertia and shear factor must be > 0 everywhere");
+	};
 	const double L = bm.length;
 	std::size_t ne = bm.elements;
 	if (ne == 0) {  // ~20 elements per bending wavelength at omega_max (thinnest section), at least 60
 		double kmax = 0.0;
 		for (int i = 0; i <= 20; ++i) {
 			const Section s = bm.section(L * i / 20.0);
+			check_section(s);
 			kmax = std::max(kmax, std::pow(bm.density * s.area * omega_max * omega_max / (bm.E * s.inertia), 0.25));
 		}
 		ne = std::max<std::size_t>(60, std::size_t(std::ceil(L * kmax / (2 * PI) * 20.0)));
@@ -551,6 +609,7 @@ ModalModel modal_model(const Beam& bm, double omega_max, double eta, bool keep_r
 			shp(g3[g], N, dN);
 			const double xg = a + J * (g3[g] + 1.0);
 			const Section s = bm.section(xg);
+			check_section(s);
 			const double wb = w3[g] * J;
 			for (int i = 0; i < 3; ++i)
 				for (int j = 0; j < 3; ++j) {
@@ -563,6 +622,7 @@ ModalModel modal_model(const Beam& bm, double omega_max, double eta, bool keep_r
 			double N[3], dN[3];
 			shp(g2[g], N, dN);
 			const Section s = bm.section(a + J * (g2[g] + 1.0));
+			check_section(s);
 			const double ws = w2[g] * J * s.shear_factor * bm.G * s.area;
 			double Bv[6];  // gamma = w' - psi
 			for (int i = 0; i < 3; ++i) { Bv[2 * i] = dN[i]; Bv[2 * i + 1] = -N[i]; }

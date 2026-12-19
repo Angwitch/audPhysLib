@@ -5,7 +5,8 @@
 //    least 0.5 h from the boundary and from the extra nodes; jittered slightly so no four points are
 //    exactly on one circle.
 // 3. Delaunay triangulation of all points (Bowyer-Watson: insert points one by one, remove the
-//    triangles whose circumcircle holds the new point, re-fill the hole as a fan).
+//    triangles whose circumcircle holds the new point, re-fill the hole as a fan). Triangles keep
+//    their neighbours, so each point is found by a short walk instead of a test of every triangle.
 // 4. Every boundary piece must be an edge of the triangulation; if one is missing, it is split in two
 //    and step 3 repeats ("conforming" Delaunay).
 // 5. Triangles whose centre lies outside the region are removed; interior nodes are smoothed toward
@@ -88,6 +89,13 @@ Tri make_tri(const std::vector<Point>& P, std::size_t a, std::size_t b, std::siz
 	return t;
 }
 
+// Bowyer-Watson with a triangle adjacency list. Each triangle knows its three neighbours (nb[i] lies
+// across the edge opposite corner i). A new point is located by walking from the last triangle made
+// toward the point, crossing whichever edge the point lies beyond; the cavity (triangles whose
+// circumcircle holds the point) is then grown from there through neighbours, and re-filled as a fan
+// whose triangles are linked to each other and to the cavity's outside neighbours. With the points
+// inserted in a spatially coherent order the walks are short: about O(n^1.5) in all, where testing
+// every triangle for every point was O(n^2).
 std::vector<std::array<std::size_t, 3>> delaunay(const std::vector<Point>& pts) {
 	std::vector<Point> P = pts;
 	double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
@@ -97,7 +105,21 @@ std::vector<std::array<std::size_t, 3>> delaunay(const std::vector<Point>& pts) 
 	P.push_back({ mx - 20 * span, my - 10 * span, 0 });
 	P.push_back({ mx + 20 * span, my - 10 * span, 0 });
 	P.push_back({ mx, my + 20 * span, 0 });
-	std::vector<Tri> T{ make_tri(P, n, n + 1, n + 2) };
+
+	const std::size_t NONE = std::size_t(-1);
+	struct T2 { std::size_t v[3], nb[3]; double cx, cy, r2; bool alive; };
+	std::vector<T2> T;
+	auto orient = [&](std::size_t a, std::size_t b, double px, double py) {  // > 0: (px, py) left of a -> b
+		return (P[b].x - P[a].x) * (py - P[a].y) - (P[b].y - P[a].y) * (px - P[a].x);
+	};
+	auto make = [&](std::size_t a, std::size_t b, std::size_t c) {  // a, b, c counter-clockwise
+		const Tri tc = make_tri(P, a, b, c);  // for the circumcircle only (it may reorder corners)
+		T.push_back({ { a, b, c }, { NONE, NONE, NONE }, tc.cx, tc.cy, tc.r2, true });
+		return T.size() - 1;
+	};
+	if (orient(n, n + 1, P[n + 2].x, P[n + 2].y) > 0) make(n, n + 1, n + 2);
+	else make(n, n + 2, n + 1);
+
 	// insert in a spatially coherent order (rows of a coarse grid, alternating direction)
 	std::vector<std::size_t> order(n);
 	for (std::size_t i = 0; i < n; ++i) order[i] = i;
@@ -107,32 +129,79 @@ std::vector<std::array<std::size_t, 3>> delaunay(const std::vector<Point>& pts) 
 		if (ra != rb) return ra < rb;
 		return (ra % 2 == 0) ? P[a].x < P[b].x : P[a].x > P[b].x;
 	});
-	std::vector<std::pair<std::size_t, std::size_t>> edges;
+
+	struct Border { std::size_t a, b, outside, from; };
+	std::vector<std::size_t> cavity, stack, fresh;
+	std::vector<Border> border;
+	std::vector<std::size_t> stamp;
+	std::size_t round = 0, last = 0;
 	for (std::size_t idx : order) {
 		const double px = P[idx].x, py = P[idx].y;
-		edges.clear();
-		std::size_t keep = 0;
-		for (std::size_t t = 0; t < T.size(); ++t) {
-			const Tri& tr = T[t];
-			const double dx = px - tr.cx, dy = py - tr.cy;
-			if (dx * dx + dy * dy < tr.r2) {
-				edges.push_back({ tr.v[0], tr.v[1] });
-				edges.push_back({ tr.v[1], tr.v[2] });
-				edges.push_back({ tr.v[2], tr.v[0] });
-			} else {
-				T[keep++] = tr;
+		++round;
+		stamp.resize(T.size(), 0);
+		auto inside_circle = [&](std::size_t t) { const double dx = px - T[t].cx, dy = py - T[t].cy; return dx * dx + dy * dy < T[t].r2; };
+		// 1. walk to the triangle holding the point (starting edge rotated each step, so no cycle)
+		std::size_t t = last, rot = 0;
+		for (std::size_t steps = 0; steps < T.size(); ++steps) {
+			std::size_t next = NONE;
+			for (int k = 0; k < 3 && next == NONE; ++k) {
+				const int i = int((k + rot) % 3);
+				if (T[t].nb[i] != NONE && orient(T[t].v[(i + 1) % 3], T[t].v[(i + 2) % 3], px, py) < 0) next = T[t].nb[i];
+			}
+			if (next == NONE) break;
+			t = next;
+			++rot;
+		}
+		if (!inside_circle(t)) {  // the walk got lost (degenerate geometry): fall back to a search
+			for (std::size_t s = 0; s < T.size(); ++s) if (T[s].alive && inside_circle(s)) { t = s; break; }
+		}
+		// 2. the cavity, grown through neighbours from the triangle holding the point
+		cavity.assign(1, t);
+		stack.assign(1, t);
+		stamp[t] = round;
+		while (!stack.empty()) {
+			const std::size_t c = stack.back();
+			stack.pop_back();
+			for (std::size_t nbr : T[c].nb)
+				if (nbr != NONE && stamp[nbr] != round && inside_circle(nbr)) { stamp[nbr] = round; cavity.push_back(nbr); stack.push_back(nbr); }
+		}
+		// 3. its border: edges whose other side is not in the cavity
+		border.clear();
+		for (std::size_t c : cavity) {
+			for (int i = 0; i < 3; ++i) {
+				const std::size_t o = T[c].nb[i];
+				if (o == NONE || stamp[o] != round) border.push_back({ T[c].v[(i + 1) % 3], T[c].v[(i + 2) % 3], o, c });
+			}
+			T[c].alive = false;
+		}
+		// 4. the fan: triangle (a, b, point) for each border edge a -> b, linked all round
+		fresh.clear();
+		for (const Border& e : border) {
+			const std::size_t nt = make(e.a, e.b, idx);
+			T[nt].nb[2] = e.outside;  // across a -> b
+			if (e.outside != NONE)
+				for (std::size_t& back : T[e.outside].nb) if (back == e.from) { back = nt; break; }
+			fresh.push_back(nt);
+		}
+		for (std::size_t f : fresh) {
+			const std::size_t a = T[f].v[0], b = T[f].v[1];
+			for (std::size_t g : fresh) {
+				if (T[g].v[0] == b) T[f].nb[0] = g;  // across b -> point: the fan triangle starting at b
+				if (T[g].v[1] == a) T[f].nb[1] = g;  // across point -> a: the one ending at a
 			}
 		}
-		T.resize(keep);
-		// boundary of the cavity: edges not shared by two removed triangles (a shared edge appears reversed)
-		std::map<std::pair<std::size_t, std::size_t>, int> cnt;
-		for (auto e : edges) ++cnt[{ std::min(e.first, e.second), std::max(e.first, e.second) }];
-		for (auto e : edges)
-			if (cnt[{ std::min(e.first, e.second), std::max(e.first, e.second) }] == 1) T.push_back(make_tri(P, e.first, e.second, idx));
+		last = fresh.empty() ? last : fresh.back();
 	}
+	// In a fixed order (each triangle rotated to start at its smallest corner, the list sorted), so the
+	// mesh numbering, and with it the smoothing below, does not depend on the order of insertion
 	std::vector<std::array<std::size_t, 3>> out;
-	for (const Tri& t : T)
-		if (t.v[0] < n && t.v[1] < n && t.v[2] < n) out.push_back({ t.v[0], t.v[1], t.v[2] });
+	for (const T2& tr : T)
+		if (tr.alive && tr.v[0] < n && tr.v[1] < n && tr.v[2] < n) {
+			std::array<std::size_t, 3> a{ tr.v[0], tr.v[1], tr.v[2] };
+			std::rotate(a.begin(), std::min_element(a.begin(), a.end()), a.end());  // keeps counter-clockwise
+			out.push_back(a);
+		}
+	std::sort(out.begin(), out.end());
 	return out;
 }
 

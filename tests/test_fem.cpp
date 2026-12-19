@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <numbers>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -257,4 +259,53 @@ TEST(fem_compliance_shared_across_threads) {
 	const Plate p{ triangulate({ Loop::circle(0.15), {} }, 0.15 / 20, { q }), steel, constant(0.002), { Edge::Clamped }, {}, {} };
 	const auto pm = modal_model(p, 2 * PI * 300);
 	CHECK_NEAR(pm.static_compliance(x, q), pm.static_compliance(q, x), 1e-9);
+}
+
+TEST(fem_section_cowper) {
+	// Cowper's shear factors; nu = 0 gives the classic 5/6 and 6/7
+	CHECK_NEAR(Section::rectangle(0.05, 0.02).shear_factor, 5.0 / 6.0, 1e-15);
+	CHECK_NEAR(Section::circle(0.01).shear_factor, 6.0 / 7.0, 1e-15);
+	CHECK_NEAR(Section::rectangle(0.05, 0.02, 0.3).shear_factor, 13.0 / 15.3, 1e-15);
+	CHECK_NEAR(Section::circle(0.01, 0.3).shear_factor, 7.8 / 8.8, 1e-15);
+	CHECK_NEAR(Section::tube(0.01, 0.0, 0.3).shear_factor, Section::circle(0.01, 0.3).shear_factor, 1e-15);  // solid
+	CHECK_NEAR(Section::tube(0.01, 0.009999, 0.3).shear_factor, 2.6 / 4.9, 1e-6);  // thin wall: 2(1+nu)/(4+3nu)
+	CHECK_THROWS(Section::rectangle(0.05, 0.02, 0.6));
+	CHECK_THROWS(Section::tube(0.01, 0.02));
+}
+
+TEST(fem_inputs_are_checked) {
+	auto invalid = [](auto f) { try { f(); } catch (const std::invalid_argument&) { return true; } catch (...) {} return false; };
+	const Mesh m = triangulate({ Loop::rectangle(0.3, 0.2), {} }, 0.03);
+	const double W = 2 * PI * 2000;
+	const auto alu = PlateMaterial::isotropic(70e9, 0.3, 2700);
+	CHECK(invalid([&] { return modal_model(Plate{ m, PlateMaterial::isotropic(70e9, 1.2, 2700), constant(0.002), { Edge::Clamped }, {}, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Plate{ m, alu, constant(-0.002), { Edge::Clamped }, {}, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Plate{ m, alu, constant(0.002), { Edge::Clamped, Edge::Free, Edge::Free }, {}, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Membrane{ m, 100.0, constant(-1.0), { Edge::Fixed }, {}, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Membrane{ m, 100.0, constant(0.2), { Edge::Fixed }, {}, {} }, -1.0); }));
+	CHECK(invalid([&] { return modal_model(Membrane{ m, 0.0, constant(0.2), { Edge::Fixed }, {}, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Membrane{ m, 100.0, constant(0.2), { Edge::Fixed }, { { m.nodes[0], -5.0 } }, {} }, W); }));
+	CHECK(invalid([&] { return modal_model(Membrane{ m, 100.0, constant(0.2), { Edge::Fixed }, {}, { { m.nodes[0], -0.1 } } }, W); }));
+	using BC = bars::BoundaryConditions;
+	const auto rect = [](double) { return Section::rectangle(0.05, 0.02); };
+	CHECK(invalid([&] { return modal_model(Beam{ 0.4, 0.0, 1e9, 800, rect, BC::Clamped, BC::Clamped, {}, {}, 0 }, W); }));
+	CHECK(invalid([&] { return modal_model(Beam{ 0.4, 12e9, 1e9, 800, [](double) { return Section{ 1e-3, -1e-8, 0.8 }; }, BC::Clamped, BC::Clamped, {}, {}, 0 }, W); }));
+	// a valid model still builds
+	CHECK(modal_model(Plate{ m, alu, constant(0.002), { Edge::Clamped }, {}, {} }, W).count() > 0);
+}
+
+TEST(fem_mesh_is_conforming_at_scale) {
+	// a fine mesh (~9,000 nodes): every interior edge shared by exactly two triangles, every boundary
+	// edge by one, area right, angles healthy
+	const Mesh m = triangulate({ Loop::circle(0.5), { Loop::circle(0.1, { 0.2, 0.0, 0.0 }) } }, 0.01);
+	std::map<std::pair<std::size_t, std::size_t>, int> uses;
+	for (const auto& t : m.triangles)
+		for (int k = 0; k < 3; ++k) ++uses[{ std::min(t[k], t[(k + 1) % 3]), std::max(t[k], t[(k + 1) % 3]) }];
+	std::size_t once = 0, other = 0;
+	for (const auto& [e, c] : uses) { if (c == 1) ++once; else if (c != 2) ++other; }
+	CHECK(other == 0);
+	CHECK(once == m.boundary_edges.size());
+	CHECK_NEAR(m.area(), PI * (0.25 - 0.01), 2e-4);
+	CHECK(m.min_angle() > 20.0 * PI / 180.0);
+	CHECK(m.nodes.size() > 8000);
 }

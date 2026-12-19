@@ -128,13 +128,19 @@ struct Plate {
 	std::vector<PointMass> masses;
 };
 
+// Shear factors are Cowper's (1966), which depend on Poisson's ratio nu:
+//     rectangle  10 (1 + nu) / (12 + 11 nu)
+//     circle      6 (1 + nu) / (7 + 6 nu)
+//     tube        6 (1 + nu)(1 + m^2)^2 / ((7 + 6 nu)(1 + m^2)^2 + (20 + 12 nu) m^2),   m = inner / outer
+// nu = 0 gives the classic 5/6 and 6/7. For wood, whose Poisson's ratios depend on direction, leave
+// nu at 0 (the classic values) unless a better figure is known.
 struct Section {
 	double area;          // [m^2]
 	double inertia;       // second moment of area about the bending axis [m^4]
 	double shear_factor;  // Timoshenko kappa
-	static Section rectangle(double width, double height);  // bending across `height`
-	static Section circle(double radius);
-	static Section tube(double outer_radius, double inner_radius);
+	static Section rectangle(double width, double height, double nu = 0.0);  // bending across `height`
+	static Section circle(double radius, double nu = 0.0);
+	static Section tube(double outer_radius, double inner_radius, double nu = 0.0);
 };
 
 struct Beam {
@@ -148,6 +154,11 @@ struct Beam {
 };
 
 // ---- Results -------------------------------------------------------------------------------------
+//
+// Every input is checked first (std::invalid_argument naming the bad one): omega_max > 0; tension,
+// moduli, densities, thicknesses and section properties > 0 (fields at every quadrature point);
+// 1 - nu_xy nu_yx > 0 for a plate; support stiffnesses and point masses >= 0; one edge condition per
+// boundary loop, or a single one for all.
 //
 // Modes with w < omega_max. Shapes are scaled so that the largest deflection at a node is 1, and the
 // modal masses match. eta: loss factor (decay rate eta w / 2). Rigid-body modes (w = 0, a part that is

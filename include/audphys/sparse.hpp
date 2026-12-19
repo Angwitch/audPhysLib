@@ -15,6 +15,7 @@
 //                       then checks every returned pair by its residual in that transformed problem
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 #include "linalg.hpp"
 
@@ -24,7 +25,8 @@ class SparseSymmetric {
 public:
 	explicit SparseSymmetric(std::size_t n = 0) : n(n) {}
 	std::size_t size() const { return n; }
-	// A(i, j) += v and, for i != j, A(j, i) += v
+	// A(i, j) += v and, for i != j, A(j, i) += v. Throws for an index out of range or a value that is
+	// not finite (a NaN or inf here would only surface later, as a failed eigen-solve).
 	void add(std::size_t i, std::size_t j, double v);
 	// Merge duplicate entries. Called automatically by the operations below.
 	void compress() const;
@@ -73,9 +75,16 @@ struct Modes {
 	double worst_residual = 0.0;       // max over modes of |T v - theta v|_M / theta, T = (K - s M)^-1 M, theta = 1/(lambda - s)
 };
 
-// The `count` lowest eigenpairs. `shift` must lie below the lowest eigenvalue wanted (and away from
-// every eigenvalue); a small negative number works for structures with rigid-body modes (lambda = 0).
-Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size_t count, double shift);
+// The `count` lowest eigenpairs. `shift` must lie below every eigenvalue (and away from them); a small
+// negative number works for structures with rigid-body modes (lambda = 0). Checked: the factorization
+// at the shift must have no negative pivots (none of the eigenvalues lies below it), else
+// std::invalid_argument.
+// `upper`: when count came from count_eigenvalues_below(K, M, upper), pass that upper too. Every
+// returned eigenvalue must then lie below it; one above it means Lanczos missed one (e.g. one copy of
+// a repeated eigenvalue), so it restarts with more steps, and throws std::runtime_error if it cannot
+// find them all.
+Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size_t count, double shift,
+                   double upper = std::numeric_limits<double>::infinity());
 
 // Eigenvalues (ascending) and orthonormal eigenvectors of the symmetric tridiagonal matrix with diagonal
 // d and off-diagonal e (e[i] couples i and i + 1): implicit QL with Wilkinson shifts.

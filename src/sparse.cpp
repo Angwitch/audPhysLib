@@ -13,6 +13,7 @@ namespace audphys::linalg {
 
 void SparseSymmetric::add(std::size_t i, std::size_t j, double v) {
 	if (i >= n || j >= n) throw std::out_of_range("SparseSymmetric::add: index out of range");
+	if (!std::isfinite(v)) throw std::invalid_argument("SparseSymmetric::add: value is not finite");
 	if (i < j) std::swap(i, j);
 	ti.push_back(i);
 	tj.push_back(j);
@@ -279,12 +280,14 @@ double dot(const Vector& a, const Vector& b) {
 // Operator T = (K - s M)^{-1} M is self-adjoint in the M inner product; its eigenvalues are
 // theta = 1 / (lambda - s), largest for lambda just above s. Lanczos with full reorthogonalization
 // (twice, "twice is enough") builds an M-orthonormal basis Q with T Q = Q H + residual, H tridiagonal.
-Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size_t count, double shift) {
+Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size_t count, double shift, double upper) {
 	const std::size_t n = K.size();
 	Modes out;
 	if (count == 0 || n == 0) return out;
 	if (count > n) throw std::invalid_argument("lowest_modes: more modes than unknowns");
 	const Factorization F(K, M, shift);
+	// Sylvester: a negative pivot is an eigenvalue below the shift, which shift-invert would never return
+	if (F.negative_pivots() > 0) throw std::invalid_argument("lowest_modes: shift lies above an eigenvalue; it must be below all of them");
 	std::size_t steps = std::min(n, std::max(2 * count + 20, count + 40));
 	std::mt19937 rng(12345);
 	std::uniform_real_distribution<double> U(-1.0, 1.0);
@@ -340,6 +343,7 @@ Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size
 			// Lanczos error bound in the transformed problem: |T x - theta x|_M = |b_m s_mq|
 			const double rel = std::abs(b * S(m - 1, q)) / theta[q];
 			if (rel > 1e-10) all_ok = false;
+			if (!(lambda < upper)) all_ok = false;  // a missed eigenvalue below upper: this one took its place
 			out.worst_residual = std::max(out.worst_residual, rel);
 			out.values.push_back(lambda);
 			out.vectors.push_back(std::move(v));
@@ -350,6 +354,8 @@ Modes lowest_modes(const SparseSymmetric& K, const SparseSymmetric& M, std::size
 		steps = std::min(n, steps * 2);
 	}
 	if (out.values.size() < count) throw std::runtime_error("lowest_modes: Lanczos did not find all requested modes");
+	for (double v : out.values)
+		if (!(v < upper)) throw std::runtime_error("lowest_modes: an eigenvalue below `upper` was missed (Lanczos could not resolve it)");
 	return out;  // best effort; worst_residual tells the caller
 }
 

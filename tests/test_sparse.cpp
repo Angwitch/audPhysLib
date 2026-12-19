@@ -96,3 +96,19 @@ TEST(tridiagonal_eigen) {
 	eigen_tridiagonal(Vector(n, 2.0), Vector(n - 1, -1.0), vals, z);
 	for (std::size_t k = 0; k < n; ++k) CHECK_ABS(vals[k], 2.0 - 2.0 * std::cos((k + 1) * std::numbers::pi / (n + 1)), 1e-13);
 }
+
+TEST(sparse_safeguards) {
+	// K = diag(1, 2, 3, 4), M = I
+	SparseSymmetric K(4), M(4);
+	for (std::size_t i = 0; i < 4; ++i) { K.add(i, i, double(i + 1)); M.add(i, i, 1.0); }
+	CHECK_THROWS(K.add(0, 1, std::nan("")));                 // a NaN is refused where it enters
+	CHECK_THROWS(lowest_modes(K, M, 2, 1.5));                 // shift above an eigenvalue (1)
+	const auto ok = lowest_modes(K, M, 2, 0.0, 2.5);          // the two below 2.5
+	CHECK(ok.values.size() == 2);
+	CHECK_NEAR(ok.values[1], 2.0, 1e-12);
+	// asking for three below 2.5 (where only two lie): the third found is 3, above `upper`
+	bool missed = false;
+	try { lowest_modes(K, M, 3, 0.0, 2.5); } catch (const std::runtime_error&) { missed = true; }
+	CHECK(missed);
+	CHECK(count_eigenvalues_below(K, M, 2.5) == 2);
+}

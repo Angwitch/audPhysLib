@@ -1,6 +1,7 @@
 // Triangulation of 2-D regions for the finite-element parts (fem.hpp).
 //
-// 1. Each boundary loop is cut into pieces of length ~h (polygon corners kept).
+// 1. Each boundary loop is cut into pieces of length ~h (polygon corners kept). Extra nodes are merged
+//    if they coincide; one on the boundary becomes a boundary node of its loop.
 // 2. Interior points on a triangular lattice of spacing h, kept if they are inside the region and at
 //    least 0.5 h from the boundary and from the extra nodes; jittered slightly so no four points are
 //    exactly on one circle.
@@ -19,8 +20,10 @@
 #include <map>
 #include <numbers>
 #include <random>
+#include <cstdio>
 #include <set>
 #include <stdexcept>
+#include <string>
 
 namespace audphys::fem {
 
@@ -301,7 +304,7 @@ std::size_t Mesh::nearest_node(const Point& p) const {
 	return best;
 }
 
-Mesh triangulate(const Region& region, double h, const std::vector<Point>& extra) {
+Mesh triangulate(const Region& region, double h, const std::vector<Point>& extra_in) {
 	if (!(h > 0.0)) throw std::invalid_argument("fem::triangulate: spacing must be > 0");
 	std::vector<Poly> loops{ sample(region.outer, h) };
 	for (const auto& hl : region.holes) loops.push_back(sample(hl, h));
@@ -310,7 +313,79 @@ Mesh triangulate(const Region& region, double h, const std::vector<Point>& extra
 		for (std::size_t k = 1; k < loops.size(); ++k) if (inside_poly(loops[k], x, y)) return false;
 		return true;
 	};
-	for (const auto& e : extra) if (!in_region(e.x, e.y)) throw std::invalid_argument("fem::triangulate: extra node outside the region");
+
+	// ---- Extra nodes: merged, and those on the boundary made boundary nodes ----
+	// Samples that must stay where they are: polygon corners (sample() puts each corner in exactly)
+	std::vector<std::vector<char>> pinned;
+	{
+		std::vector<const Loop*> src{ &region.outer };
+		for (const auto& hl : region.holes) src.push_back(&hl);
+		for (std::size_t k = 0; k < loops.size(); ++k) {
+			std::vector<char> f(loops[k].size(), 0);
+			for (std::size_t i = 0; i < loops[k].size(); ++i)
+				for (const auto& c : src[k]->corners) if (loops[k][i].x == c.x && loops[k][i].y == c.y) { f[i] = 1; break; }
+			pinned.push_back(std::move(f));
+		}
+	}
+	double bx0 = 1e300, by0 = 1e300, bx1 = -1e300, by1 = -1e300;
+	for (const auto& p : loops[0]) { bx0 = std::min(bx0, p.x); by0 = std::min(by0, p.y); bx1 = std::max(bx1, p.x); by1 = std::max(by1, p.y); }
+	const double same = 1e-9 * std::max(bx1 - bx0, by1 - by0);  // closer than this: the same point
+	auto where = [](const Point& p) {
+		char s[64];
+		std::snprintf(s, sizeof s, "(%g, %g)", p.x, p.y);
+		return std::string(s);
+	};
+	// 1. merge duplicates (two supports at one place are one node)
+	std::vector<Point> merged;
+	for (const auto& e : extra_in) {
+		bool dup = false;
+		for (const auto& f : merged) if (std::hypot(e.x - f.x, e.y - f.y) <= same) { dup = true; break; }
+		if (!dup) merged.push_back({ e.x, e.y, 0.0 });
+	}
+	// 2. on the boundary (within 0.02 h: polygon edges, and points on a curve, which the sampled chords
+	//    miss by up to h^2 / 8R): the point itself becomes a boundary node of that loop, reusing a sample
+	//    already there; unpinned samples within 0.5 h of it are dropped so no boundary piece is tiny.
+	//    Inside but within 0.1 h of the boundary, or of another extra node, no mesh of this spacing can
+	//    hold it without slivers (smallest angle below ~8 degrees), so that is refused with the reason.
+	std::vector<Point> extra;  // the ones left inside
+	for (const auto& e : merged) {
+		double best = 1e300;
+		std::size_t bk = 0, bi = 0;
+		for (std::size_t k = 0; k < loops.size(); ++k)
+			for (std::size_t i = 0; i < loops[k].size(); ++i) {
+				const double d = seg_dist(e, loops[k][i], loops[k][(i + 1) % loops[k].size()]);
+				if (d < best) { best = d; bk = k; bi = i; }
+			}
+		if (best <= 0.02 * h) {
+			Poly& L = loops[bk];
+			std::vector<char>& F = pinned[bk];
+			std::size_t at = L.size();
+			for (std::size_t i = 0; i < L.size(); ++i) if (std::hypot(L[i].x - e.x, L[i].y - e.y) <= same) { at = i; break; }
+			if (at < L.size()) { F[at] = 1; continue; }  // already a sample (a corner, say)
+			L.insert(L.begin() + long(bi) + 1, e);
+			F.insert(F.begin() + long(bi) + 1, 1);
+			Poly L2;
+			std::vector<char> F2;
+			for (std::size_t i = 0; i < L.size(); ++i) {
+				if (!F[i] && std::hypot(L[i].x - e.x, L[i].y - e.y) < 0.5 * h && L.size() - (i - L2.size()) > 3) continue;
+				L2.push_back(L[i]);
+				F2.push_back(F[i]);
+			}
+			L = std::move(L2);
+			F = std::move(F2);
+			continue;
+		}
+		if (!in_region(e.x, e.y)) throw std::invalid_argument("fem::triangulate: extra node " + where(e) + " outside the region");
+		if (best < 0.1 * h)
+			throw std::invalid_argument("fem::triangulate: extra node " + where(e) +
+			                            " is too close to the boundary for this spacing (put it on the boundary, at least 0.1 x spacing inside, or use a smaller spacing)");
+		extra.push_back(e);
+	}
+	for (std::size_t i = 0; i < extra.size(); ++i)
+		for (std::size_t j = i + 1; j < extra.size(); ++j)
+			if (std::hypot(extra[i].x - extra[j].x, extra[i].y - extra[j].y) < 0.1 * h)
+				throw std::invalid_argument("fem::triangulate: extra nodes " + where(extra[i]) + " and " + where(extra[j]) +
+				                            " are too close together for this spacing (use a smaller spacing)");
 
 	// interior lattice
 	double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;

@@ -77,7 +77,10 @@ private:
 };
 
 // Triangulate with triangles of side ~spacing. `extra_nodes` (supports, drive points, pickups) become
-// mesh nodes exactly where given.
+// mesh nodes exactly where given. Coinciding ones are merged; one on the boundary (within 0.02 x
+// spacing, which takes in points on a curved edge) becomes a boundary node of that loop, so it takes the
+// edge's condition. Throws std::invalid_argument for one outside the region, or one inside but within
+// 0.1 x spacing of the boundary or of another extra node (no mesh of that spacing holds it well).
 Mesh triangulate(const Region& region, double spacing, const std::vector<Point>& extra_nodes = {});
 
 // ---- Problem descriptions -------------------------------------------------------------------------

@@ -309,3 +309,33 @@ TEST(fem_mesh_is_conforming_at_scale) {
 	CHECK(m.min_angle() > 20.0 * PI / 180.0);
 	CHECK(m.nodes.size() > 8000);
 }
+
+TEST(fem_extra_nodes_merge_and_meet_the_boundary) {
+	const Region sq{ Loop::rectangle(1, 1), {} };
+	auto is_node = [](const Mesh& m, const Point& p) {
+		const auto& q = m.nodes[m.nearest_node(p)];
+		return std::hypot(q.x - p.x, q.y - p.y) < 1e-12;
+	};
+	auto boundary_node = [](const Mesh& m, const Point& p) { return m.node_loop[m.nearest_node(p)] == 0; };
+	// on an edge, at a corner, a hair inside an edge: boundary nodes, exactly where given, mesh unharmed
+	for (Point p : { Point{ 0.53, 0, 0 }, Point{ 0, 0, 0 }, Point{ 0.53, 1e-4, 0 } }) {
+		const Mesh m = triangulate(sq, 0.1, { p });
+		CHECK(is_node(m, p) && boundary_node(m, p));
+		CHECK(m.min_angle() > 20.0 * PI / 180.0);
+	}
+	// on a curved rim (off the sampled chords by up to h^2 / 8R)
+	const Point rim{ 0.15 * std::cos(0.3), 0.15 * std::sin(0.3), 0 };
+	const Mesh disc = triangulate({ Loop::circle(0.15), {} }, 0.006, { rim });
+	CHECK(is_node(disc, rim) && boundary_node(disc, rim) && disc.min_angle() > 20.0 * PI / 180.0);
+	// the same support twice: one node, no degenerate triangle
+	const Mesh twice = triangulate(sq, 0.1, { { 0.3, 0.3, 0 }, { 0.3, 0.3, 0 } });
+	CHECK(is_node(twice, { 0.3, 0.3, 0 }) && twice.min_angle() > 20.0 * PI / 180.0);
+	// refused, with the reason: too near the boundary, too near each other, outside
+	CHECK_THROWS(triangulate(sq, 0.1, { { 0.53, 0.005, 0 } }));
+	CHECK_THROWS(triangulate(sq, 0.1, { { 0.3, 0.3, 0 }, { 0.305, 0.3, 0 } }));
+	CHECK_THROWS(triangulate(sq, 0.1, { { 1.2, 0.5, 0 } }));
+	// a boundary support takes the edge's condition: a free plate held at one edge point
+	const Mesh m = triangulate(sq, 0.05, { { 0.5, 0, 0 } });
+	const Plate p{ m, PlateMaterial::isotropic(70e9, 0.3, 2700), constant(0.002), { Edge::Free }, { { { 0.5, 0, 0 } } }, {} };
+	CHECK(modal_model(p, 2 * PI * 200).count() > 0);
+}

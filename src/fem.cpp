@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <numbers>
 #include <stdexcept>
 
@@ -99,6 +101,42 @@ struct Edges {
 	}
 };
 
+// Static deflections under a unit load on one equation (one column of K^-1), kept for reuse.
+// A load at any point q is a weighted sum of loads on the few equations of q's element, so
+//     G(p, q) = sum_i N_i(q) [K^-1 e_i](p)
+// and every point in the same element shares the same columns: the cache is keyed by equation, not by
+// point, so its size is bounded by the part (and capped at `cap` columns, oldest dropped first).
+// A FEM ModalModel and all its copies share one cache, and the DAW uses copies on several threads at
+// once: the lock guards the map; the solve itself runs outside it, and columns are handed out as
+// shared_ptr, so dropping one from the cache never invalidates a column in use.
+class ColumnCache {
+public:
+	std::shared_ptr<const Vector> column(long eq, const linalg::Factorization& K) const {
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			auto it = cols.find(eq);
+			if (it != cols.end()) return it->second;
+		}
+		Vector f(K.size(), 0.0);
+		f[std::size_t(eq)] = 1.0;
+		auto x = std::make_shared<const Vector>(K.solve(f));
+		std::lock_guard<std::mutex> guard(lock);
+		const auto [it, inserted] = cols.emplace(eq, x);
+		std::shared_ptr<const Vector> out = it->second;  // another thread may have stored it first
+		if (inserted) {
+			order.push_back(eq);
+			if (order.size() > cap) { cols.erase(order.front()); order.pop_front(); }
+		}
+		return out;
+	}
+	std::size_t size() const { std::lock_guard<std::mutex> guard(lock); return cols.size(); }
+	static constexpr std::size_t cap = 64;
+private:
+	mutable std::mutex lock;
+	mutable std::map<long, std::shared_ptr<const Vector>> cols;
+	mutable std::deque<long> order;
+};
+
 // Shared data behind a finite-element ModalModel (shapes, compliance)
 struct Model2D {
 	Mesh mesh;
@@ -106,7 +144,7 @@ struct Model2D {
 	std::vector<long> eq;                 // dof -> equation, -1 if held
 	std::vector<std::vector<double>> u;   // per mode: value of every equation
 	std::shared_ptr<linalg::Factorization> K;
-	mutable std::map<std::pair<double, double>, Vector> cache;
+	ColumnCache columns;
 
 	bool weights(const Point& p, std::size_t& e, double N[6]) const {
 		std::size_t t;
@@ -116,26 +154,28 @@ struct Model2D {
 		el[t].shape(p, N);
 		return true;
 	}
-	double value(const Vector& x, const Point& p) const {
-		std::size_t e;
-		double N[6];
-		if (!weights(p, e, N)) return 0.0;
+	double value_at(const Vector& x, std::size_t e, const double N[6]) const {
 		double s = 0.0;
 		for (int i = 0; i < 6; ++i) { const long q = eq[el[e].dof[i]]; if (q >= 0) s += N[i] * x[std::size_t(q)]; }
 		return s;
 	}
+	double value(const Vector& x, const Point& p) const {
+		std::size_t e;
+		double N[6];
+		if (!weights(p, e, N)) return 0.0;
+		return value_at(x, e, N);
+	}
 	double compliance(const Point& p, const Point& q) const {
-		const auto key = std::make_pair(q.x, q.y);
-		auto it = cache.find(key);
-		if (it == cache.end()) {
-			Vector f(K->size(), 0.0);
-			std::size_t e;
-			double N[6];
-			if (weights(q, e, N))
-				for (int i = 0; i < 6; ++i) { const long k = eq[el[e].dof[i]]; if (k >= 0) f[std::size_t(k)] += N[i]; }
-			it = cache.emplace(key, K->solve(f)).first;
+		std::size_t ep, eq_;
+		double Np[6], Nq[6];
+		if (!weights(p, ep, Np) || !weights(q, eq_, Nq)) return 0.0;
+		double s = 0.0;
+		for (int i = 0; i < 6; ++i) {
+			const long k = eq[el[eq_].dof[i]];
+			if (k < 0 || std::abs(Nq[i]) < 1e-12) continue;  // at a node only that node's column is needed
+			s += Nq[i] * value_at(*columns.column(k, *K), ep, Np);
 		}
-		return value(it->second, p);
+		return s;
 	}
 };
 
@@ -194,6 +234,13 @@ ModalModel package2d(std::shared_ptr<Model2D> d, const SparseSymmetric& K, const
 		m.push_back(1.0 / (big * big));
 	}
 	d->u = std::move(s.v);
+	{
+		// Mesh::locate builds its search grid on first use, writing to the mesh; do it now, while only
+		// this thread can see the mesh, so that later calls (from any thread) only read it
+		std::size_t t;
+		std::array<double, 3> b;
+		if (!d->mesh.nodes.empty()) d->mesh.locate(d->mesh.nodes[0], t, b);
+	}
 	ModalModel model(std::move(w), std::move(a), std::move(m), [d](std::size_t n, const Point& p) { return d->value(d->u[n], p); });
 	if (!s.rigid) {
 		d->K = std::make_shared<linalg::Factorization>(K);
@@ -399,7 +446,7 @@ struct BeamData {
 	std::vector<long> eq;                  // dof (2 per node: w, psi) -> equation
 	std::vector<std::vector<double>> u;
 	std::shared_ptr<linalg::Factorization> K;
-	mutable std::map<double, Vector> cache;
+	ColumnCache columns;                   // static deflections per loaded equation (see Model2D)
 	// quadratic weights of the three nodes of the element holding position p
 	bool weights(double p, std::size_t& first, double N[3]) const {
 		const double L = x.back();
@@ -413,25 +460,29 @@ struct BeamData {
 		N[0] = 0.5 * xi * (xi - 1.0); N[1] = 1.0 - xi * xi; N[2] = 0.5 * xi * (xi + 1.0);
 		return true;
 	}
-	double value(const Vector& v, double p) const {
-		std::size_t f;
-		double N[3];
-		if (!weights(p, f, N)) return 0.0;
+	double value_at(const Vector& v, std::size_t f, const double N[3]) const {
 		double s = 0.0;
 		for (int i = 0; i < 3; ++i) { const long q = eq[2 * (f + std::size_t(i))]; if (q >= 0) s += N[i] * v[std::size_t(q)]; }
 		return s;
 	}
+	double value(const Vector& v, double p) const {
+		std::size_t f;
+		double N[3];
+		if (!weights(p, f, N)) return 0.0;
+		return value_at(v, f, N);
+	}
+	// G(p, q) = sum_i N_i(q) [K^-1 e_i](p), over the deflection equations of q's element
 	double compliance(double p, double q) const {
-		auto it = cache.find(q);
-		if (it == cache.end()) {
-			Vector f(K->size(), 0.0);
-			std::size_t first;
-			double N[3];
-			if (weights(q, first, N))
-				for (int i = 0; i < 3; ++i) { const long k = eq[2 * (first + std::size_t(i))]; if (k >= 0) f[std::size_t(k)] += N[i]; }
-			it = cache.emplace(q, K->solve(f)).first;
+		std::size_t fp, fq;
+		double Np[3], Nq[3];
+		if (!weights(p, fp, Np) || !weights(q, fq, Nq)) return 0.0;
+		double s = 0.0;
+		for (int i = 0; i < 3; ++i) {
+			const long k = eq[2 * (fq + std::size_t(i))];
+			if (k < 0 || std::abs(Nq[i]) < 1e-12) continue;
+			s += Nq[i] * value_at(*columns.column(k, *K), fp, Np);
 		}
-		return value(it->second, p);
+		return s;
 	}
 };
 }

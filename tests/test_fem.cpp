@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <thread>
+#include <vector>
 
 using namespace audphys;
 using namespace audphys::fem;
@@ -222,4 +224,37 @@ TEST(fem_mesh_radiator) {
 		CHECK_ABS(std::arg((p2 / s2) / (p1 / s1)), 0.0, 1e-3);
 		CHECK_NEAR(std::abs(g2[2] / s2), std::abs(g1[2] / s1), 3e-3);
 	}
+}
+
+// Copies of one model share its static-compliance cache, as the DAW's render threads do: every thread
+// must get the same answers a single thread gets. The cache keeps at most 64 columns, so many points
+// force evictions; an evicted column is solved again, to the same values.
+TEST(fem_compliance_shared_across_threads) {
+	using BC = bars::BoundaryConditions;
+	const double L = 0.4, E = 12e9, G = 1e9, rho = 800;
+	const auto s = Section::rectangle(0.05, 0.02);
+	const Beam bm{ L, E, G, rho, [s](double) { return s; }, BC::Free, BC::Free, { { { 0.09, 0, 0 }, 2000.0 }, { { 0.31, 0, 0 }, 2000.0 } }, {}, 0 };
+	const ModalModel shared = modal_model(bm, 2 * PI * 8000);
+	const ModalModel fresh = modal_model(bm, 2 * PI * 8000);  // its own cache: the reference
+	auto at = [&](int i) { return Point{ L * (i % 97) / 96.0, 0, 0 }; };
+	std::vector<double> ref(400);
+	for (int i = 0; i < 400; ++i) ref[std::size_t(i)] = fresh.static_compliance(at(i), at(i * 7 + 3));
+	std::vector<double> worst(4, 0.0);
+	std::vector<std::thread> pool;
+	for (int k = 0; k < 4; ++k)
+		pool.emplace_back([&, k] {
+			const ModalModel mine = shared;  // a copy: same cache
+			for (int r = 0; r < 3; ++r)
+				for (int i = 0; i < 400; ++i) {
+					const int j = (i * (k + 1) + 37 * r) % 400;
+					worst[std::size_t(k)] = std::max(worst[std::size_t(k)], std::abs(mine.static_compliance(at(j), at(j * 7 + 3)) - ref[std::size_t(j)]));
+				}
+		});
+	for (auto& th : pool) th.join();
+	for (double w : worst) CHECK_ABS(w, 0.0, 1e-18);
+	// a plate: the same through the element weights, and symmetric G(p, q) = G(q, p)
+	const Point q{ 0.05, 0.02, 0 }, x{ -0.03, 0.06, 0 };
+	const Plate p{ triangulate({ Loop::circle(0.15), {} }, 0.15 / 20, { q }), steel, constant(0.002), { Edge::Clamped }, {}, {} };
+	const auto pm = modal_model(p, 2 * PI * 300);
+	CHECK_NEAR(pm.static_compliance(x, q), pm.static_compliance(q, x), 1e-9);
 }

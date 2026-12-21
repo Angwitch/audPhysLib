@@ -87,6 +87,7 @@
       <button class="tab" data-tab="mixer">Mixer</button>
       <button class="tab" data-tab="analyzer">Analyzer</button>
       <span class="spacer"></span>
+      <span id="pt-edit" class="ln-field" hidden><span id="pt-name"></span><input class="num-in" type="number" step="any" id="pt-time" aria-label="The point's time from the note's start" title="Time from the note's start"><select id="pt-unit" aria-label="Unit of time"><option value="ms">ms</option><option value="beats">beats</option></select><input class="num-in" type="number" step="any" id="pt-value" aria-label="The point's value" title="Value"><span id="pt-value-unit"></span><button class="sbtn" id="pt-remove">Remove point</button></span>
       <span class="dock-info" id="dock-info"></span>
     </nav>
     <div class="dock-body">
@@ -97,9 +98,11 @@
           </div>
           <label>Snap <select id="snap"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="0.125">1/32</option></select></label>
           <label>Length <select id="newlen"><option value="0.25">1/16</option><option value="0.5" selected>1/8</option><option value="1">1/4</option><option value="2">1/2</option><option value="4">1</option></select></label>
-          <span id="line-tools"><button class="sbtn" data-preset="vibrato">Vibrato</button><button class="sbtn" data-preset="slide">Slide in</button><button class="sbtn" data-preset="swell">Swell</button><button class="sbtn" data-preset="fade">Fade</button><button class="sbtn" data-preset="clear">Clear</button></span>
+          <span id="line-tools"><button class="sbtn" data-line="p">Vibrato</button><button class="sbtn" data-line="p">Slide in</button><button class="sbtn" data-line="d">Swell</button><button class="sbtn" data-line="d">Fade out</button><button class="sbtn">Clear</button></span>
+          <span id="ln-adjust" class="ln-adjust" hidden></span>
           <span class="hint" id="roll-hint"></span>
         </div>
+        <div id="ln-bar" hidden></div>
         <div class="roll-wrap"><canvas id="roll"></canvas></div>
       </div>
       <div class="view" id="view-device"></div>

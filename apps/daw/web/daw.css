@@ -346,3 +346,33 @@ button,select,input{font:inherit;color:inherit}
 #co-mods .surf{flex-wrap:nowrap}
 #callout.room .co-row{margin:3px 0}
 #callout.room .co-read{margin:4px 0}
+#ln-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:0 8px 5px;flex:none;color:var(--ink-dim);font-size:12px}
+#ln-bar .seg{margin:0}
+#ln-bar button:disabled,#ln-adjust button:disabled,#ln-adjust input:disabled{opacity:.45;cursor:default}
+#ln-bar .segb.on:disabled{opacity:1}
+.ln-list,.ln-adjust{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.ln-adjust{gap:4px 12px}
+.ln-chip{display:inline-flex}
+.ln-chip .sbtn{display:inline-flex;align-items:center;gap:5px;padding:0 8px 0 5px}
+.ln-chip .sbtn:not(:last-child){border-radius:3px 0 0 3px}
+.ln-chip .ln-x{border-radius:0 3px 3px 0;border-left:0;padding:0 7px}
+.ln-icon{display:inline-flex}
+.ln-icon polyline{fill:none;stroke:#ffd24a;stroke-width:1.6;stroke-linejoin:round}
+.ln-field{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-dim);white-space:nowrap}
+.ln-field input[type=range]{width:64px}
+.num-in{width:58px;height:24px;padding:0 4px;background:var(--well-2);color:var(--ink);border:1px solid #000;border-radius:3px;font:12px Tahoma,Verdana,sans-serif;appearance:textfield;-moz-appearance:textfield}
+.num-in::-webkit-inner-spin-button,.num-in::-webkit-outer-spin-button{appearance:none;margin:0}
+.num-in[data-vib]{width:44px}
+.num-in:focus-visible{outline:2px solid var(--sel);outline-offset:0}
+.ln-adjust .text-in{width:140px;height:26px}
+.ln-adjust select.text-in{width:auto}
+#pt-edit{align-self:center;padding:0 14px 3px}
+#pt-edit .num-in{width:104px;height:22px}
+#pt-edit select{height:22px;background:var(--well-2);color:var(--ink);border:1px solid #000;border-radius:3px}
+#pt-name{color:var(--ink)}
+.ln-adjust:not([hidden]) + .hint{flex:1 1 60px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:1300px){.ln-adjust:not([hidden]) + .hint{display:none}}
+@media (min-width:761px){.lines #app,.lines #app.stage-mode{grid-template-rows:62px minmax(0,1fr) minmax(330px,48%) 24px}}
+#ln-join{margin:0 0 0 8px}
+#pt-edit .sbtn{height:22px;padding:0 8px}
+#ln-tools .segb{padding:0 8px;display:inline-flex;align-items:center}

@@ -965,13 +965,11 @@ const Radiation& radiation(int instrument) {
 double line_at(const std::vector<std::pair<double, double>>& pts, double t) {
 	if (pts.empty()) return 0.0;
 	if (t <= pts.front().first) return pts.front().second;
-	for (std::size_t k = 1; k < pts.size(); ++k)
-		if (t <= pts[k].first) {
-			const auto& a = pts[k - 1];
-			const auto& b = pts[k];
-			return b.first > a.first ? a.second + (b.second - a.second) * (t - a.first) / (b.first - a.first) : b.second;
-		}
-	return pts.back().second;
+	// the first point at or after t (called every sample: a search by halves, so long lines cost little)
+	const auto b = std::lower_bound(pts.begin(), pts.end(), t, [](const auto& p, double x) { return p.first < x; });
+	if (b == pts.end()) return pts.back().second;
+	const auto a = b - 1;
+	return a->second + (b->second - a->second) * (t - a->first) / (b->first - a->first);
 }
 double Expression::pitch_at(double t) const { return line_at(pitch, t); }
 double Expression::dynamics_at(double t, double velocity) const { return dynamics.empty() ? velocity : clamp01(line_at(dynamics, t)); }

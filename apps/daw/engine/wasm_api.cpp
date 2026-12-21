@@ -26,21 +26,24 @@ EXPORT(daw_catalogue) const char* daw_catalogue() {
 EXPORT(daw_params) double* daw_params() { return params; }
 
 // The note's pitch and dynamics lines for the next render: [n, t0, v0, ..., m, t0, v0, ...] (n pitch
-// points in cents, then m dynamics points 0..1; times in seconds from the note's start)
-constexpr int CURVE_POINTS = 256;
-namespace { double curve[2 + 4 * CURVE_POINTS]; }
-EXPORT(daw_curve) double* daw_curve() { return curve; }
+// points in cents, then m dynamics points 0..1; times in seconds from the note's start). Ask for room for
+// all `count` numbers first: a line has as many points as it needs.
+namespace { std::vector<double> curve; }
+EXPORT(daw_curve) double* daw_curve(int count) {
+	curve.assign(std::size_t(std::max(count, 2)), 0.0);
+	return curve.data();
+}
 
 // Returns the number of frames; the samples are at daw_left() and daw_right()
 EXPORT(daw_render) int daw_render(int instrument, int note, double velocity, double hold) {
 	daw::Expression e;
-	int k = 0;
-	const int np = std::min(CURVE_POINTS, int(curve[k++]));
-	for (int i = 0; i < np; ++i, k += 2) e.pitch.push_back({ curve[k], curve[k + 1] });
-	const int nd = std::min(CURVE_POINTS, int(curve[k++]));
-	for (int i = 0; i < nd; ++i, k += 2) e.dynamics.push_back({ curve[k], curve[k + 1] });
-	curve[0] = 0.0;  // used once
-	curve[1] = 0.0;
+	std::size_t k = 0;
+	for (auto* line : { &e.pitch, &e.dynamics }) {
+		if (k >= curve.size()) break;
+		const std::size_t n = std::size_t(std::max(0.0, curve[k++]));
+		for (std::size_t i = 0; i < n && k + 1 < curve.size(); ++i, k += 2) line->push_back({ curve[k], curve[k + 1] });
+	}
+	curve.clear();  // used once
 	last = daw::render(instrument, note, velocity, hold, params, &e);
 	return int(last.left.size());
 }

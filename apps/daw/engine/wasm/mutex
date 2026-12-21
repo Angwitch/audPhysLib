@@ -1,0 +1,19 @@
+// <mutex> for the browser build only (build_wasm.sh puts this folder first on the include path). The
+// engine runs on one thread per WebAssembly instance, and WASI's C++ library then leaves the locks out.
+// The library takes them for the native programs' threads; here they have nothing to do.
+#pragma once
+#include_next <mutex>
+
+namespace std {
+struct mutex {
+	void lock() {}
+	void unlock() {}
+	bool try_lock() { return true; }
+};
+template<class M> struct lock_guard { explicit lock_guard(M&) {} };
+template<class M> struct unique_lock {
+	explicit unique_lock(M&) {}
+	void lock() {}
+	void unlock() {}
+};
+}

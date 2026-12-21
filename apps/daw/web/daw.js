@@ -40,19 +40,25 @@ let uid = 1;
 // ================================================================================================
 const N = (p, s, d, v = 0.7) => ({ p, s, d, v });
 const DEMO_NAME = 'Death and the Maiden (demo)';
-// Expression presets, stored in beats from the note's start (spb: seconds per beat)
-function vibratoLine(d, spb, depth = 16, rate = 5.4) {
-  const dur = d * spb, start = Math.min(0.35, 0.3 * dur), ramp = 0.35;
-  if (dur < 0.5) return [];
-  const step = Math.max(1 / 40, dur / 220), pts = [[0, 0], [start / spb, 0]];
-  for (let t = start + step; t <= dur + 1e-9; t += step) {
-    const a = depth * Math.min(1, (t - start) / ramp);
-    pts.push([t / spb, Math.round(10 * a * Math.sin(2 * Math.PI * rate * (t - start))) / 10]);
+// Vibrato at time t [s] of a note, in cents
+const vibratoAt = (v, t) => (t <= v.delay ? 0 : v.depth * (v.fade > 0 ? Math.min(1, (t - v.delay) / v.fade) : 1) * Math.sin(2 * Math.PI * v.rate * (t - v.delay)));
+// Songs saved before vibrato was kept as numbers have it sampled into the pitch line: read the numbers back
+// where every sample agrees with them (any other line is left as it is)
+function modernLines(s) {
+  const spb = 60 / s.tempo;
+  for (const t of s.tracks) for (const c of t.clips) for (const n of c.notes) {
+    const p = n.x && n.x.p; if (!p || n.x.v || p.length < 10) continue;
+    const delay = Math.min(0.35, 0.3 * n.d * spb), unit = { depth: 1, rate: 5.4, delay, fade: 0.35 };
+    const wave = p.filter(([b]) => b * spb > delay + 1e-6), head = p.filter(([b]) => b * spb <= delay + 1e-6);
+    let top = [0, 0];
+    for (const [b, v] of wave) { const u = vibratoAt(unit, b * spb); if (Math.abs(u) > Math.abs(top[0])) top = [u, v]; }
+    const depth = Math.round(top[1] / top[0]);
+    if (wave.length < 8 || !(depth > 0) || wave.some(([b, v]) => Math.abs(vibratoAt({ ...unit, depth }, b * spb) - v) > 0.11)) continue;
+    n.x.v = { ...unit, depth, delay: +delay.toFixed(9) };
+    if (head.some((q) => q[1])) n.x.p = head; else delete n.x.p;
   }
-  return pts;
+  return s;
 }
-const swellLine = (d, lo = 0.35, hi = 0.85) => [[0, lo], [d * 0.55, hi], [d, lo + 0.1]];
-const slideLine = (spb, cents = -100, time = 0.14) => [[0, cents], [time / spb, 0]];
 
 // The quartet from score_d810.js: one track per player, one clip per section, vibrato on notes held long
 // enough to carry it (wider on the first violin), and the score's crescendos and diminuendos as dynamics
@@ -73,10 +79,9 @@ function demoSong() {
     for (const [p, start, d, v, line] of P.notes) {
       const c = clips.find((k) => start >= k.bar * BPB && start < (k.bar + k.len) * BPB) || clips[clips.length - 1];
       const n = N(p, +(start - c.bar * BPB).toFixed(4), d, v), x = {};
-      const vib = vibratoLine(d, spb, mix[i][2]);
-      if (vib.length) x.p = vib;
+      if (d * spb >= 0.5) x.v = { depth: mix[i][2], rate: 5.4, delay: +Math.min(0.35, 0.3 * d * spb).toFixed(9), fade: 0.35 };
       if (line) x.d = line;
-      if (x.p || x.d) n.x = x;
+      if (x.v || x.d) n.x = x;
       c.notes.push(n);
     }
     return { id: uid++, name: P.name, inst: P.inst, vol: mix[i][0], pan: mix[i][1], mute: false, solo: false, params: null, pos: seats[i], clips };
@@ -231,7 +236,8 @@ const engine = {
         try {
           if (m.type === 'render') {
             new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
-            new Float64Array(mem.buffer, ex.daw_curve(), m.curve.length).set(m.curve);
+            const at = ex.daw_curve(m.curve.length);  // first: it may move the memory
+            new Float64Array(mem.buffer, at, m.curve.length).set(m.curve);
             const f = ex.daw_render(m.inst, m.note, m.vel, m.hold);
             fake.onmessage({ data: { type: 'done', id: m.id, L: new Float32Array(mem.buffer, ex.daw_left(), f).slice(), R: new Float32Array(mem.buffer, ex.daw_right(), f).slice() } });
           } else if (m.type === 'room') {
@@ -294,7 +300,7 @@ const engine = {
       w.postMessage(job.msg);
     }
   },
-  key(spec) { return `${spec.inst}|${spec.note}|${spec.vel}|${spec.hold}|${spec.params.join(',')}|${spec.curve.join(',')}`; },
+  key(spec) { return `${spec.inst}|${spec.note}|${spec.vel}|${spec.hold}|${spec.params.join(',')}|${spec.lines}`; },
   // Ask for a note; cb(item) when ready (now, if cached). pri: lower runs first.
   request(spec, pri, cb) {
     const k = this.key(spec);
@@ -330,13 +336,39 @@ function fold(p, info) {
   while (p > info.highest) p -= 12;
   return clamp(p, info.lowest, info.highest);
 }
+// The points of a note's line as the engine joins them, by straight steps: a smooth line is cut into steps of at
+// most 2 ms and at least 32 to a stretch (within about 0.1% of the stretch's height)
+function densePoints(x, k, d, spb) {
+  const pts = x[k] || []; if (!x[SMOOTH[k]] || pts.length < 2) return pts;
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const [b0, v0] = pts[i - 1], [b1, v1] = pts[i], h = b1 - b0, n = h <= 1e-9 || v0 === v1 ? 1 : Math.max(32, Math.ceil(h * spb * 500));
+    for (let j = 1; j < n; j++) { const b = b0 + h * j / n; out.push([b, smoothAt(pts, b, d)]); }
+    out.push(pts[i]);
+  }
+  return out;
+}
+// A note's whole pitch line, vibrato included, as points [beat, cents]: `rate` points a second where it curves
+function pitchPoints(x, d, spb, rate) {
+  const v = x.v, p = densePoints(x, 'p', d, spb); if (!v) return p;
+  const at = (b) => [b, (lineAt(p, b) ?? 0) + vibratoAt(v, b * spb)], bs = p.map((q) => q[0]), dt = 1 / rate / spb, b0 = v.delay / spb;
+  if (b0 >= d) return p;
+  bs.push(0, b0, d); if (v.fade) bs.push(b0 + v.fade / spb);
+  for (let k = 1, b; (b = b0 + k * dt) < d; k++) bs.push(b);
+  bs.sort((a, b) => a - b);
+  const out = [];
+  for (const b of bs) {
+    if (out.length && b - out[out.length - 1][0] < 1e-9) { const q = p.filter((r) => Math.abs(r[0] - b) < 1e-9); if (q.length > 1) out.push([b, q[q.length - 1][1] + vibratoAt(v, b * spb)]); continue; }  // a jump in the line stays one
+    out.push(at(b));
+  }
+  return out;
+}
 // A note's pitch and dynamics lines as the engine takes them: [n, t, cents, ..., m, t, level, ...] in
-// seconds from the note's start (only for instruments that follow them)
-function curveOf(note, info, spb) {
-  const x = info.expressive && note.x;
-  const pts = (list, k) => (list || []).slice(0, 256).flatMap(([b, v]) => [Math.round(b * spb * 1e4) / 1e4, Math.round(v * k) / k]);
-  const p = x ? pts(x.p, 10) : [], d = x ? pts(x.d, 1000) : [];
-  return [p.length / 2, ...p, d.length / 2, ...d];
+// seconds from the note's start, unrounded (only for instruments that follow them)
+function curveOf(x, d, spb) {
+  if (!x) return [0, 0];
+  const flat = (list) => [list.length, ...list.flatMap(([b, v]) => [b * spb, v])];
+  return [...flat(pitchPoints(x, d, spb, x.v ? clamp(48 * x.v.rate, 100, 1500) : 0)), ...flat(densePoints(x, 'd', d, spb))];  // the engine follows pitch 1500 times a second
 }
 // Note -> render spec: velocity and hold are quantized so that repeated notes share one rendering
 function specFor(track, note) {
@@ -346,7 +378,8 @@ function specFor(track, note) {
   const vel = Math.round(clamp(note.v, 0.05, 1) * 20) / 20;
   let hold = 0;
   if (info.sustained || track.inst === 'piano' || track.inst === 'guitar') hold = Math.max(0.0625, Math.round(note.d * spb * 16) / 16);
-  return { inst: track.inst, note: p, vel, hold, params: track.params, curve: curveOf(note, info, spb) };
+  const x = info.expressive ? note.x : null;
+  return { inst: track.inst, note: p, vel, hold, params: track.params, lines: x ? JSON.stringify([x.p, x.v, x.d, spb, x.sp, x.sd, (x.v || x.sp || x.sd) && note.d]) : '', get curve() { return curveOf(x, note.d, spb); } };
 }
 
 // ================================================================================================
@@ -807,6 +840,7 @@ function removeTrack(t) {
   song.tracks.splice(i, 1);
   const b = buses.get(t.id); if (b) { try { b.an.disconnect(); } catch (e) { /* already gone */ } buses.delete(t.id); }
   lastRemoved = { t, i };
+  lineUndo.length = 0;  // Ctrl+Z now means this removal
   stageSel = null;
   selTrack = clamp(selTrack >= i ? selTrack - 1 : selTrack, 0, Math.max(0, song.tracks.length - 1));
   const c = song.tracks[selTrack] && song.tracks[selTrack].clips[0]; selClip = c ? c.id : null;
@@ -838,7 +872,7 @@ function deleteClip() {
 function duplicateClip() {
   const c = clipOf(); if (!c) return;
   const t = trackOfClip(c.id);
-  const d = { ...c, id: uid++, bar: c.bar + c.len, notes: c.notes.map((n) => ({ ...n })) };
+  const d = { ...c, id: uid++, bar: c.bar + c.len, notes: c.notes.map((n) => (n.x ? { ...n, x: structuredClone(n.x) } : { ...n })) };
   t.clips.push(d); growSong(); selClip = d.id; renderArrange(); renderDock(); changed();
 }
 
@@ -920,6 +954,7 @@ function renderDock() {
   for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === 'view-' + tab);
   const t = track(), c = clipOf();
   $('#dock-info').textContent = t ? `${t.name} · ${engine.byId[t.inst].name}${c && tab === 'roll' ? ` · clip “${c.name}” bars ${c.bar + 1}-${c.bar + c.len}` : ''}` : '';
+  document.body.classList.remove('lines');
   if (tab === 'roll') drawRoll();
   if (tab === 'device') renderDevice();
   if (tab === 'mixer') renderMixer();
@@ -930,40 +965,371 @@ function renderDock() {
 // ================================================================================================
 // view: the window of time shown (x0 = first beat in view, span = beats across), per clip; userAt: when the
 // user last scrolled it sideways (following playback waits a moment after that)
-const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, barH: 10, scroll: null, sel: null, drag: null, mode: 'notes', view: null, userAt: -1e9 };
+const roll = { cv: $('#roll'), keyW: 54, rowH: 13, velH: 64, barH: 10, scroll: null, sel: null, drag: null, mode: 'notes', pt: null, tool: 'select', smooth: { p: false, d: false }, lane: { p: [-250, 250], d: [0, 1] }, view: null, userAt: -1e9 };
+const MIN_SPAN = 1 / 256;  // beats across at the closest zoom on a line (about 2 ms)
 const ROLL_SPAN = 8 * BPB;  // a new clip shows at most 8 bars at a time
 const HINTS = {
   notes: 'Click to add, drag to move, drag the right edge to lengthen, double-click to delete. Bars below: velocity.',
-  pitch: 'Draw over a note to bend its pitch (one row = a semitone). Double-click a note to clear its line.',
-  dyn: 'Draw in the lane below a note to shape its loudness as it plays. Double-click there to clear.',
 };
 function rollMode() {
   const t = track(), expressive = t && engine.byId[t.inst].expressive;
   if (!expressive) roll.mode = 'notes';
   $('#roll-mode').hidden = !expressive;
-  $('#line-tools').hidden = !expressive;
+  document.body.classList.toggle('lines', roll.mode !== 'notes' && tab === 'roll');  // the lower zone is taller while a line is edited
+  $('#line-tools').hidden = !expressive || roll.mode !== 'notes';
+  $('#ln-bar').hidden = $('#ln-adjust').hidden = roll.mode === 'notes';
+  for (const id of ['#snap', '#newlen']) $(id).parentElement.hidden = roll.mode !== 'notes';  // only for placing notes
   for (const b of document.querySelectorAll('#roll-mode .segb')) b.classList.toggle('on', b.dataset.mode === roll.mode);
-  $('#roll-hint').textContent = HINTS[roll.mode];
+  $('#roll-hint').textContent = $('#roll-hint').title = roll.mode === 'notes' ? HINTS.notes : `${TOOLS[roll.tool].name}: ${TOOLS[roll.tool].hint} Wheel over the lane: zoom values; Ctrl+wheel: zoom time.`;
   return roll.mode;
 }
-for (const b of document.querySelectorAll('#roll-mode .segb')) b.onclick = () => { roll.mode = b.dataset.mode; drawRoll(); };
-// The lines' presets: on the selected note, or on every note of the clip when none is selected
-for (const b of document.querySelectorAll('#line-tools .sbtn')) b.onclick = () => {
-  const c = clipOf(); if (!c) return;
-  const spb = 60 / song.tempo, which = roll.sel && c.notes.includes(roll.sel) ? [roll.sel] : c.notes;
-  for (const n of which) {
-    const x = n.x || {};
-    if (b.dataset.preset === 'vibrato') x.p = vibratoLine(n.d, spb, 16);
-    if (b.dataset.preset === 'slide') x.p = [...slideLine(spb), ...((x.p || []).filter(([q]) => q > 0.2 / spb))];
-    if (b.dataset.preset === 'swell') x.d = swellLine(n.d);
-    if (b.dataset.preset === 'fade') x.d = [[0, Math.max(0.5, n.v)], [n.d, 0.12]];
-    if (b.dataset.preset === 'clear') { delete x.p; delete x.d; }
-    if (x.p && !x.p.length) delete x.p;
-    if (x.p || x.d) n.x = x; else delete n.x;
-  }
-  drawRoll(); renderArrange(); changed();
-  status(`${b.textContent} on ${which.length === 1 ? 'the selected note' : `all ${which.length} notes of the clip`}.`);
+for (const b of document.querySelectorAll('#roll-mode .segb')) b.onclick = () => {
+  const before = roll.velH;
+  roll.mode = b.dataset.mode; drawRoll();
+  if (roll.scroll && roll.velH !== before) { roll.scroll.top += (roll.velH - before) / 2 / roll.rowH; drawRoll(); }  // the lane's height changed: keep the same notes in the middle
 };
+// ---- The two lines a note can carry ----
+// note.x = { p: pitch points [[beat, cents], ...], d: dynamics points [[beat, level 0..1], ...],
+//            sp, sd: 1 where that line is smooth (a monotone cubic) rather than straight between points,
+//            v: vibrato { depth (cents), rate (Hz), delay, fade (seconds) } on top of the pitch points }
+// Points are kept as typed or drawn (double precision) and reach the engine unrounded.
+const LINES = {
+  p: { mode: 'pitch', hard: [-1200, 1200], view: [-250, 250], per: 1, unit: 'cents', gap: 0.1, low: 'Lowest', high: 'Highest', name: 'pitch line', flat: () => 0, key: 'audphys-studio-pitch' },
+  d: { mode: 'dyn', hard: [0, 1], view: [0, 1], per: 100, unit: '%', gap: 0.001, low: 'Quietest', high: 'Loudest', name: 'dynamics line', flat: (n) => n.v, key: 'audphys-studio-dynamics' },
+};
+// The mouse's tools in the line modes, each with its own cursor
+const TOOLS = {
+  select: { name: 'Select', hint: 'click a note or a point; drag a point to move it (Shift: finer).', icon: (c) => `<path fill="${c}" d="M6 3v16l4.2-3.9 2.7 6 2.6-1.2-2.7-5.8H18.5z"/>` },
+  point: { name: 'Point', hint: 'click in the lane to place a point; keep holding to adjust it. Esc: back to Select.', icon: (c) => `<path fill="none" stroke="${c}" stroke-width="2" d="M10 1v5M10 14v5M1 10h5M14 10h5M20 16v7M16.500 19.500h7"/><circle cx="10" cy="10" r="2.500" fill="${c}"/>` },
+  draw: { name: 'Draw', hint: 'drag in the lane, or over a note on the pitch line, to draw freehand. Esc: back to Select.', icon: (c) => `<path fill="${c}" d="M3 21l1.200-5L15.500 4.700l3.800 3.800L8 19.800zM16.800 3.400l1.200-1.200a1.400 1.400 0 0 1 2 0l1.800 1.800a1.400 1.400 0 0 1 0 2l-1.200 1.200z"/>` },
+};
+const toolCursor = (id, x, y) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g stroke="#000" stroke-width="5" stroke-linejoin="round" opacity=".7">${TOOLS[id].icon('#000').replace(/stroke-width="2"/, 'stroke-width="5"')}</g>${TOOLS[id].icon('#fff')}</svg>`)}") ${x} ${y}, crosshair`;
+const CURSORS = { point: toolCursor('point', 10, 10), draw: toolCursor('draw', 3, 21) };
+const lineKind = () => (roll.mode === 'pitch' ? 'p' : roll.mode === 'dyn' ? 'd' : null);
+const tidy = (v) => +v.toFixed(12);  // stored without floating-point dust
+const shown = (v) => String(+v.toFixed(8));
+// What the lines' tools act on: the selected note, or every note of the clip when none is selected
+function lineTargets() {
+  const c = clipOf(); if (!c) return [];
+  return roll.sel && c.notes.includes(roll.sel) ? [roll.sel] : c.notes;
+}
+const targetName = (which) => (which.length === 1 ? 'the selected note' : `all ${which.length} notes of the clip`);
+const ptsOf = (n, k) => (n.x && n.x[k]) || [];
+function setLine(n, k, value) {
+  const x = { ...n.x };
+  if (value && (k === 'v' ? value.depth : value.length)) { if (k !== 'v' && !x[k] && roll.smooth[k]) x[SMOOTH[k]] = 1; x[k] = value; }
+  else { delete x[k]; delete x[SMOOTH[k]]; }
+  if (x.p || x.d || x.v) n.x = x; else delete n.x;
+}
+function setSmooth(n, k, on) { if (!ptsOf(n, k).length) return; const x = { ...n.x }; if (on) x[SMOOTH[k]] = 1; else delete x[SMOOTH[k]]; n.x = x; }
+// Ctrl+Z for the lines: each entry is the clip's lines as they were before one edit
+const lineUndo = [];
+const linesOf = (c) => c.notes.map((n) => [n, n.x ? JSON.stringify(n.x) : null]);
+function rememberLines() { const c = clipOf(); if (c) { lineUndo.push({ c, was: linesOf(c) }); if (lineUndo.length > 50) lineUndo.shift(); } }
+function undoLines() {
+  while (lineUndo.length) {
+    const { c, was } = lineUndo.pop();
+    if (!song.tracks.some((t) => t.clips.includes(c))) continue;  // from a clip or project no longer open
+    const diff = was.filter(([n, x]) => c.notes.includes(n) && (n.x ? JSON.stringify(n.x) : null) !== x);
+    if (!diff.length) continue;
+    for (const [n, x] of diff) if (x) n.x = JSON.parse(x); else delete n.x;
+    roll.pt = null;
+    linesEdited('Undid the last change to the lines.');
+    return true;
+  }
+  return false;
+}
+function linesEdited(msg) { drawRoll(); renderArrange(); changed(); if (msg) status(msg); }
+
+// Presets. A shape is a few points [position, value]; `from` says what a position means:
+//   'note'   part of the note's length, 0..1: the shape stretches with the note
+//   'start'  seconds after the note's start   'end'  seconds before its end: these keep their speed
+// A pitch preset can also carry vibrato (v). Saved presets are kept beside the custom instruments; one
+// saved under a built-in name replaces it until it is reset.
+const BUILTIN = {
+  p: [
+    { name: 'Vibrato', from: 'note', pts: [], v: { depth: 16, rate: 5.4, delay: 0.35, fade: 0.35 } },
+    { name: 'Wide vibrato', from: 'note', pts: [], v: { depth: 40, rate: 5, delay: 0.2, fade: 0.4 } },
+    { name: 'Slide in', from: 'start', pts: [[0, -100], [0.14, 0]] },
+    { name: 'Slide down in', from: 'start', pts: [[0, 100], [0.14, 0]] },
+    { name: 'Scoop', from: 'start', pts: [[0, -40], [0.07, -35], [0.22, 0]] },
+    { name: 'Bend up', from: 'note', pts: [[0, 0], [0.3, 0], [0.55, 200], [1, 200]] },
+    { name: 'Bend and back', from: 'note', pts: [[0, 0], [0.3, 0], [0.5, 100], [0.7, 0], [1, 0]] },
+    { name: 'Fall off', from: 'end', pts: [[0.3, 0], [0, -200]] },
+  ],
+  d: [
+    { name: 'Crescendo', from: 'note', pts: [[0, 0.3], [1, 0.9]] },
+    { name: 'Diminuendo', from: 'note', pts: [[0, 0.9], [1, 0.3]] },
+    { name: 'Swell', from: 'note', pts: [[0, 0.35], [0.55, 0.85], [1, 0.45]] },
+    { name: 'Accent', from: 'note', pts: [[0, 0.95], [0.1, 0.9], [0.3, 0.5], [1, 0.45]] },
+    { name: 'Drop and build', from: 'note', pts: [[0, 0.9], [0.15, 0.3], [1, 0.85]] },
+    { name: 'Soft start', from: 'note', pts: [[0, 0.15], [0.35, 0.7], [1, 0.7]] },
+    { name: 'Fade out', from: 'note', pts: [[0, 0.75], [0.5, 0.6], [1, 0.1]] },
+  ],
+};
+const lineSaved = { p: [], d: [] }, lineLast = { p: '', d: '' };
+let lineForm = false, lineSig = null, lineSlide = null;
+function loadLinePresets() {
+  for (const k of ['p', 'd']) {
+    try { lineSaved[k] = JSON.parse(store.get(LINES[k].key) || '[]').filter((p) => p && typeof p.name === 'string' && Array.isArray(p.pts) && (p.pts.length || p.v)); } catch (e) { lineSaved[k] = []; }
+  }
+}
+const isBuiltin = (k, name) => BUILTIN[k].some((p) => p.name === name);
+const linePresets = (k) => [...BUILTIN[k].map((p) => lineSaved[k].find((q) => q.name === p.name) || p), ...lineSaved[k].filter((p) => !isBuiltin(k, p.name))];
+function storePresets(k) { store.set(LINES[k].key, JSON.stringify(lineSaved[k])); lineSig = null; }
+// A preset's points on a note of d beats. A shape in seconds that is too long for the note is squeezed into 80% of it
+function placeShape(preset, d, spb) {
+  const { from, pts } = preset;
+  if (from !== 'start' && from !== 'end') return pts.map(([f, v]) => [tidy(f * d), v]);
+  const longest = Math.max(1e-9, ...pts.map((q) => q[0])), squeeze = Math.min(1, 0.8 * d * spb / longest);
+  return pts.map(([s, v]) => [tidy(from === 'start' ? s * squeeze / spb : d - s * squeeze / spb), v]);
+}
+function applyLinePreset(k, preset) {
+  const which = lineTargets(), spb = 60 / song.tempo; if (!preset || !which.length) return;
+  rememberLines();
+  for (const n of which) {
+    if (preset.pts.length) { setLine(n, k, placeShape(preset, n.d, spb)); if (preset.smooth != null) setSmooth(n, k, preset.smooth); }
+    const dur = n.d * spb;
+    if (preset.v && (which.length === 1 || dur >= 0.5)) setLine(n, 'v', { ...preset.v, delay: tidy(Math.min(preset.v.delay, Math.round(300 * dur) / 1000)) });  // over a clip, short notes stay plain
+  }
+  lineLast[k] = preset.name; roll.pt = null;
+  if (roll.mode !== 'notes') showValues(k, which.flatMap((n) => ptsOf(n, k).map((q) => q[1])));
+  linesEdited(`${preset.name} on ${targetName(which)}. Ctrl+Z undoes it.`);
+}
+function savePreset(k, name, from, n) {
+  name = name.trim().slice(0, 24); if (!name) return;
+  const same = linePresets(k).find((p) => p.name.toLowerCase() === name.toLowerCase()), spb = 60 / song.tempo;
+  if (same) name = same.name;
+  const line = ptsOf(n, k), pts = line.filter(([b]) => b <= n.d);
+  if (line.some(([b]) => b > n.d)) pts.push([n.d, lineAt(line, n.d)]);
+  const p = { name, from, pts: pts.map(([b, v]) => [tidy(from === 'start' ? b * spb : from === 'end' ? (n.d - b) * spb : b / n.d), v]) };
+  if (line.length) p.smooth = !!n.x[SMOOTH[k]];
+  if (k === 'p' && n.x && n.x.v) p.v = { ...n.x.v };
+  const at = lineSaved[k].findIndex((q) => q.name === name);
+  if (at >= 0) lineSaved[k][at] = p; else lineSaved[k].push(p);
+  lineLast[k] = name; lineForm = false; storePresets(k); drawRoll();
+  status(same ? `Updated the preset ${name}. Notes already using it keep their lines.` : `Saved the preset ${name}.`);
+}
+// The lowest and highest value among the targets' lines
+function lineRange(k, which) {
+  let lo = Infinity, hi = -Infinity;
+  for (const n of which) for (const [, v] of ptsOf(n, k)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  return lo <= hi ? [lo, hi] : null;
+}
+// Lowest and highest: the lines are stretched between the new values, keeping their shapes
+function stretchLines(k, end, v) {
+  if (!lineSlide) {
+    const which = lineTargets(), range = lineRange(k, which); if (!range) return;
+    rememberLines();
+    lineSlide = { range, was: which.filter((n) => ptsOf(n, k).length).map((n) => [n, n.x[k]]) };
+  }
+  const [lo, hi] = lineSlide.range, { gap, hard } = LINES[k], flat = hi - lo < 1e-9;
+  const to = end === 'lo' ? [Math.min(v, hi - gap), hi] : [lo, Math.max(v, lo + gap)];
+  for (const [n, pts] of lineSlide.was) setLine(n, k, pts.map(([b, q]) => [b, tidy(clamp(flat ? v : to[0] + (q - lo) / (hi - lo) * (to[1] - to[0]), ...hard))]));
+  drawRoll();
+}
+const VIB = [['depth', '±', 'cents', 1, 16, 1200], ['rate', '', 'Hz', 1, 5.4, 50], ['delay', 'after', 'ms', 1000, 0.2, 60], ['fade', 'ease', 'ms', 1000, 0.35, 60]];
+function setVibrato(key, value) {
+  const which = lineTargets(), some = which.filter((n) => n.x && n.x.v), start = Object.fromEntries(VIB.map((q) => [q[0], q[4]]));
+  rememberLines();
+  for (const n of some.length ? some : which) setLine(n, 'v', { ...start, ...(n.x && n.x.v), [key]: value });
+  linesEdited(`Vibrato on ${targetName(some.length ? some : which)}.`);
+}
+// The part of the value range the lane shows, widened when needed to hold these values
+function showValues(k, values) {
+  const V = roll.lane[k]; if (!values.length) return;
+  const lo = Math.min(...values), hi = Math.max(...values), pad = 0.08 * (Math.max(hi, V[1]) - Math.min(lo, V[0]));
+  roll.lane[k] = [lo < V[0] ? Math.max(LINES[k].hard[0], lo - pad) : V[0], hi > V[1] ? Math.min(LINES[k].hard[1], hi + pad) : V[1]];
+}
+function fitLane() {
+  const k = lineKind(); if (!k) return;
+  const which = lineTargets(), wave = k === 'p' ? Math.max(0, ...which.map((n) => (n.x && n.x.v ? n.x.v.depth : 0))) : 0;
+  let r = lineRange(k, which); if (wave) r = r ? [r[0] - wave, r[1] + wave] : [-wave, wave];
+  if (!r) roll.lane[k] = [...LINES[k].view];
+  else {
+    const pad = Math.max((r[1] - r[0]) * 0.12, LINES[k].gap * 5);
+    roll.lane[k] = [Math.max(LINES[k].hard[0], r[0] - pad), Math.min(LINES[k].hard[1], r[1] + pad)];
+  }
+  if (roll.sel && roll.view) { roll.view.span = roll.sel.d * 1.15; roll.view.x0 = roll.sel.s - roll.sel.d * 0.05; roll.userAt = performance.now(); }
+  drawRoll();
+}
+function presetIcon(k, p) {
+  const at = p.from === 'start' || p.from === 'end' ? placeShape(p, 0.4, 1).map(([b, v]) => [b / 0.4, v]) : p.pts;
+  let all = at.length ? [[0, at[0][1]], ...at, [1, at[at.length - 1][1]]] : [];
+  if (p.v && !at.length) for (let i = 0; i <= 28; i++) all.push([i / 28, (i < 6 ? 0 : 1) * p.v.depth / 40 * Math.sin((i - 6) * p.v.rate / 5)]);
+  const lo = k === 'd' ? 0 : Math.min(p.pts.length ? 0 : -1, ...all.map((q) => q[1])), hi = k === 'd' ? 1 : Math.max(p.pts.length ? 0 : 1, ...all.map((q) => q[1]));
+  const s = el('span', 'ln-icon');
+  s.innerHTML = `<svg width="30" height="16" aria-hidden="true"><polyline points="${all.map(([f, v]) => `${(1 + 28 * f).toFixed(1)},${(14 - 12 * (v - lo) / (hi - lo || 1)).toFixed(1)}`).join(' ')}"/></svg>`;
+  return s;
+}
+function numIn(label, max, commit) {
+  const i = el('input', 'num-in'); i.type = 'number'; i.step = 'any'; i.setAttribute('aria-label', label); i.title = label;
+  i.onchange = () => { const v = parseFloat(i.value); if (Number.isFinite(v)) commit(v); else drawRoll(); };
+  i.onkeydown = (e) => { if (e.key === 'Enter' || e.key === 'Escape') i.blur(); };
+  return i;
+}
+const show = (input, text) => { if (document.activeElement !== input && input.value !== text) input.value = text; };
+// The bars above the roll in the two line modes. Rebuilt when what they offer changes; the values follow the lines
+function lineBar() {
+  const k = lineKind(), K = LINES[k], c = clipOf(), which = lineTargets(), one = !!c && !!roll.sel && c.notes.includes(roll.sel);
+  const range = lineRange(k, which), vib = k === 'p' ? which.filter((n) => n.x && n.x.v) : [];
+  const canSave = one && (ptsOf(roll.sel, k).length > 0 || vib.length > 0), box = $('#ln-bar'), adjust = $('#ln-adjust');
+  if (!canSave) lineForm = false;
+  const sig = [k, one, which.length, lineForm].join('|');
+  if (sig !== lineSig) {
+    lineSig = sig; box.innerHTML = adjust.innerHTML = '';
+    const seg = el('div', 'seg');
+    const s1 = el('button', 'segb' + (one ? ' on' : ''), 'Selected note'), s2 = el('button', 'segb' + (one ? '' : ' on'), `Clip${c ? ` (${c.notes.length})` : ''}`);
+    s1.disabled = !one; s1.title = one ? '' : 'Click a note to select it';
+    s2.title = 'Every note of the clip'; s2.onclick = () => { roll.sel = null; drawRoll(); };
+    seg.append(s1, s2); seg.setAttribute('aria-label', 'What the presets change');
+    const list = el('div', 'ln-list');
+    linePresets(k).forEach((p, i) => {
+      const saved = lineSaved[k].includes(p), chip = el('span', 'ln-chip');
+      const b = el('button', 'sbtn'); b.append(presetIcon(k, p), el('span', null, p.name)); b.disabled = !which.length;
+      b.title = i < 9 ? `Key ${i + 1}` : p.name; b.onclick = () => applyLinePreset(k, p);
+      chip.append(b);
+      if (saved) {
+        const back = isBuiltin(k, p.name), x = el('button', 'sbtn ln-x', back ? '↺' : '×');
+        x.title = back ? `Reset ${p.name} to its original shape` : `Delete ${p.name}`; x.setAttribute('aria-label', x.title);
+        x.onclick = () => { lineSaved[k] = lineSaved[k].filter((q) => q !== p); storePresets(k); drawRoll(); status(back ? `${p.name} is back to its original shape.` : `Deleted the preset ${p.name}. Notes using it keep their lines.`); };
+        chip.append(x);
+      }
+      list.append(chip);
+    });
+    const clear = el('button', 'sbtn', 'Clear'); clear.id = 'ln-clear'; clear.title = k === 'p' ? 'Remove the pitch line and the vibrato' : 'Remove the dynamics line: the note plays at its velocity';
+    clear.onclick = () => { const w = lineTargets(); rememberLines(); for (const n of w) { setLine(n, k, null); if (k === 'p') setLine(n, 'v', null); } roll.pt = null; linesEdited(`Cleared the ${K.name} on ${targetName(w)}.`); };
+    const fit = el('button', 'sbtn', 'Fit'); fit.title = 'Zoom to the selected note and the values of its line'; fit.onclick = fitLane;
+    list.append(clear, fit);
+    const join = el('div', 'seg'); join.id = 'ln-join'; join.setAttribute('aria-label', 'How the points are joined');
+    for (const [on, label, tip] of [[false, 'Straight', 'Straight lines between the points'], [true, 'Smooth', 'A curve through the same points that never overshoots them (monotone cubic); the straight line stays visible, dotted']]) {
+      const b = el('button', 'segb', label); b.title = tip; b.dataset.smooth = on ? '1' : '';
+      b.onclick = () => {
+        const w = lineTargets().filter((n) => ptsOf(n, k).length);
+        roll.smooth[k] = on; rememberLines(); for (const n of w) setSmooth(n, k, on);
+        linesEdited(w.length ? `${label} ${K.name} on ${targetName(w)}.` : `New lines will be ${label.toLowerCase()}.`);
+      };
+      join.append(b);
+    }
+    list.append(join);
+    if (lineForm) {
+      const n = roll.sel, name = el('input', 'text-in'); name.value = lineLast[k]; name.placeholder = 'Preset name'; name.maxLength = 24; name.setAttribute('aria-label', 'Preset name');
+      const from = el('select', 'text-in'); from.setAttribute('aria-label', 'How the preset fits other notes');
+      for (const [v, t] of [['note', 'Stretches with the note'], ['start', 'Fixed time from the start'], ['end', 'Fixed time from the end']]) { const o = el('option', null, t); o.value = v; from.append(o); }
+      const last = linePresets(k).find((p) => p.name === lineLast[k]); if (last && last.from) from.value = last.from;
+      const ok = el('button', 'sbtn'), no = el('button', 'sbtn', 'Cancel');
+      const word = () => { ok.textContent = linePresets(k).some((p) => p.name.toLowerCase() === name.value.trim().toLowerCase()) ? 'Update' : 'Save'; ok.disabled = !name.value.trim(); };
+      name.oninput = word; word();
+      ok.onclick = () => savePreset(k, name.value, from.value, n);
+      no.onclick = () => { lineForm = false; drawRoll(); };
+      name.onkeydown = (e) => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') no.click(); };
+      adjust.append(name, from, ok, no);
+      requestAnimationFrame(() => { name.focus(); name.select(); });
+    } else {
+      for (const [end, label] of [['lo', K.low], ['hi', K.high]]) {
+        const g = el('span', 'ln-field'), r = el('input'); g.append(el('span', null, label), r);
+        r.type = 'range'; r.dataset.end = end; r.setAttribute('aria-label', label);
+        r.oninput = () => stretchLines(k, end, r.value / K.per);
+        r.onchange = () => { lineSlide = null; r.blur(); linesEdited(); };
+        const i = numIn(`${label}, ${K.unit}`, 0, (v) => { lineSlide = null; stretchLines(k, end, clamp(v / K.per, ...K.hard)); lineSlide = null; showValues(k, (lineRange(k, lineTargets()) || [])); linesEdited(); });
+        i.dataset.num = end; g.append(i, el('span', null, K.unit)); adjust.append(g);
+      }
+      if (k === 'p') {
+        const g = el('span', 'ln-field'); g.append(el('span', null, 'Vibrato'));
+        for (const [key, before, unit, per, , max] of VIB) {
+          if (before) g.append(el('span', null, before));
+          const i = numIn(`Vibrato ${key}, ${unit}`, max, (v) => setVibrato(key, clamp(v / per, key === 'rate' ? 0.1 : 0, max))); i.dataset.vib = key;
+          g.append(i, el('span', null, unit));
+        }
+        adjust.append(g);
+      }
+      const sv = el('button', 'sbtn', 'Save as preset…'); sv.id = 'ln-save';
+      sv.onclick = () => { lineForm = true; drawRoll(); };
+      adjust.append(sv);
+    }
+    const tools = el('div', 'seg'); tools.id = 'ln-tools'; tools.setAttribute('aria-label', 'What the mouse does');
+    for (const [id, t] of Object.entries(TOOLS)) {
+      const b = el('button', 'segb'); b.dataset.tool = id; b.title = `${t.name}: ${t.hint}`; b.setAttribute('aria-label', t.name);
+      b.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${t.icon('currentColor')}</svg>`;
+      b.onclick = () => { roll.tool = id; drawRoll(); status(`${t.name}: ${t.hint}`); };
+      tools.append(b);
+    }
+    box.append(tools, seg, list);
+  }
+  for (const b of document.querySelectorAll('#ln-tools .segb')) { const on = b.dataset.tool === roll.tool; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
+  $('#ln-clear').disabled = !range && !vib.length;
+  const drawn = which.filter((n) => ptsOf(n, k).length), soft = drawn.filter((n) => n.x[SMOOTH[k]]).length;
+  for (const b of document.querySelectorAll('#ln-join .segb')) b.classList.toggle('on', b.dataset.smooth ? (drawn.length ? soft === drawn.length : roll.smooth[k]) : (drawn.length ? soft === 0 : !roll.smooth[k]));  // neither: a mixture
+  if (lineForm) return;
+  const sv = $('#ln-save'); sv.disabled = !canSave; sv.title = canSave ? "Keep this note's shape; saving under an existing name updates that preset" : `Select a note that has a ${K.name}`;
+  const wide = k === 'd' ? [0, 100] : range && (range[0] < -200 || range[1] > 200) ? [-1200, 1200] : [-200, 200];
+  for (const r of adjust.querySelectorAll('input[type=range]')) {
+    r.disabled = !range;
+    if (lineSlide && document.activeElement === r) continue;
+    r.min = wide[0]; r.max = wide[1]; r.step = 1;
+    r.value = range ? K.per * range[r.dataset.end === 'lo' ? 0 : 1] : 0;
+  }
+  for (const i of adjust.querySelectorAll('[data-num]')) { i.disabled = !range; show(i, range ? shown(K.per * range[i.dataset.num === 'lo' ? 0 : 1]) : ''); }
+  for (const i of adjust.querySelectorAll('[data-vib]')) {
+    const per = VIB.find((q) => q[0] === i.dataset.vib)[3], v = vib.map((n) => n.x.v[i.dataset.vib]), mixed = v.some((q) => q !== v[0]);
+    i.disabled = !which.length; i.placeholder = mixed ? 'mixed' : 'off'; show(i, v.length && !mixed ? shown(per * v[0]) : '');
+  }
+}
+// The selected point, typed exactly: its time from the note's start and its value. roll.pt = { n, k, i }
+function pointNow() {
+  const p = roll.pt;
+  return p && tab === 'roll' && p.k === lineKind() && p.n === roll.sel && clipOf() && clipOf().notes.includes(p.n) && ptsOf(p.n, p.k)[p.i] ? p : null;
+}
+function pointBounds(p) { const pts = ptsOf(p.n, p.k); return [p.i ? pts[p.i - 1][0] : 0, pts[p.i + 1] ? Math.min(p.n.d, pts[p.i + 1][0]) : p.n.d]; }
+function placePoint(p, b, v) {
+  const lim = pointBounds(p), at = [tidy(clamp(b, ...lim)), tidy(clamp(v, ...LINES[p.k].hard))];
+  setLine(p.n, p.k, ptsOf(p.n, p.k).map((q, i) => (i === p.i ? at : q)));
+  return at;
+}
+function typePoint(b, v) {
+  const p = pointNow(); if (!p) return;
+  const [b0, v0] = p.n.x[p.k][p.i];
+  rememberLines();
+  const at = placePoint(p, b ?? b0, v ?? v0);
+  showValues(p.k, [at[1]]);
+  linesEdited(b != null && Math.abs(at[0] - b) > 1e-8 ? 'A point stays between its neighbours and inside the note.' : v != null && Math.abs(at[1] - v) > 1e-8 ? `A ${LINES[p.k].name} goes from ${LINES[p.k].per * LINES[p.k].hard[0]} to ${LINES[p.k].per * LINES[p.k].hard[1]} ${LINES[p.k].unit}.` : null);
+}
+function deletePoint(p) {
+  rememberLines();
+  setLine(p.n, p.k, ptsOf(p.n, p.k).filter((q, i) => i !== p.i));
+  roll.pt = null; linesEdited();
+}
+$('#pt-remove').onclick = () => { const p = pointNow(); if (p) deletePoint(p); };
+const timeUnit = () => ($('#pt-unit').value === 'ms' ? 60000 / song.tempo : 1);  // per beat
+function pointBar() {
+  const p = pointNow(), box = $('#pt-edit'); box.hidden = !p; if (!p) return;
+  const [b, v] = p.n.x[p.k][p.i];
+  show($('#pt-time'), shown(b * timeUnit())); show($('#pt-value'), shown(v * LINES[p.k].per));
+  $('#pt-value-unit').textContent = LINES[p.k].unit;
+  $('#pt-name').textContent = `Point ${p.i + 1} of ${p.n.x[p.k].length}`;
+}
+$('#pt-time').onchange = (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) typePoint(v / timeUnit(), null); e.target.blur(); drawRoll(); };
+$('#pt-value').onchange = (e) => { const v = parseFloat(e.target.value), p = pointNow(); if (Number.isFinite(v) && p) typePoint(null, v / LINES[p.k].per); e.target.blur(); drawRoll(); };
+for (const id of ['#pt-time', '#pt-value']) $(id).onkeydown = (e) => { if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); };
+$('#pt-unit').onchange = (e) => { e.target.blur(); drawRoll(); };
+for (const b of document.querySelectorAll('#line-tools .sbtn')) b.onclick = () => {
+  const which = lineTargets(); if (!which.length) return;
+  if (b.dataset.line) { applyLinePreset(b.dataset.line, linePresets(b.dataset.line).find((p) => p.name === b.textContent)); return; }
+  rememberLines(); for (const n of which) delete n.x;
+  linesEdited(`Cleared the lines on ${targetName(which)}.`);
+};
+// Keys in the line modes: 1-9 presets; with a point selected, arrows nudge it (Shift: a tenth) and Delete removes it
+function lineKeys(e) {
+  const k = tab === 'roll' ? lineKind() : null; if (!k || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (/^[1-9]$/.test(e.key)) { const p = linePresets(k)[e.key - 1]; if (p) applyLinePreset(k, p); return true; }
+  if (e.key === 'Escape' && roll.tool !== 'select') { roll.tool = 'select'; drawRoll(); status(`Select: ${TOOLS.select.hint}`); return true; }
+  const p = pointNow(); if (!p) return false;
+  if (e.key === 'Delete' || e.key === 'Backspace') { deletePoint(p); return true; }
+  const to = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] }[e.key]; if (!to) return false;
+  const [b, v] = p.n.x[k][p.i], f = e.shiftKey ? 0.1 : 1;
+  typePoint(to[0] ? b + to[0] * f * 0.001 * song.tempo / 60 : null, to[1] ? v + to[1] * f / LINES[k].per : null);  // 1 ms, 1 cent, 1%
+  return true;
+}
 // A line's value at beat b of a note (flat past both ends)
 function lineAt(pts, b) {
   if (!pts || !pts.length) return null;
@@ -971,6 +1337,45 @@ function lineAt(pts, b) {
   for (let k = 1; k < pts.length; k++) if (b <= pts[k][0]) { const [a0, v0] = pts[k - 1], [a1, v1] = pts[k]; return a1 > a0 ? v0 + (v1 - v0) * (b - a0) / (a1 - a0) : v1; }
   return pts[pts.length - 1][1];
 }
+// A smooth line: a monotone cubic (Fritsch and Carlson's condition, with the slopes of PCHIP) through the same
+// points. It passes through every point, never leaves the range between two neighbours, and moving a point
+// changes only the stretches near it. Where the line starts or ends inside the note it meets the flat
+// part beside it with no slope, so a slide eases into its note. Two points at one time stay a jump.
+const slopeCache = new WeakMap();  // lines are replaced, never changed in place
+function slopesOf(pts, d) {
+  const kept = slopeCache.get(pts); if (kept && kept.d === d) return kept.m;
+  const m = pts.map(() => [0, 0]);  // at each point: the slope arriving and leaving
+  const edge = (h0, h1, s0, s1) => {  // one-sided, from the two nearest stretches
+    const e = ((2 * h0 + h1) * s0 - h0 * s1) / (h0 + h1);
+    return e * s0 <= 0 ? 0 : s0 * s1 <= 0 && Math.abs(e) > 3 * Math.abs(s0) ? 3 * s0 : e;
+  };
+  for (let a = 0, z; a < pts.length; a = z + 1) {
+    for (z = a; z + 1 < pts.length && pts[z + 1][0] - pts[z][0] > 1e-9; z++);  // a stretch without jumps: a..z
+    if (z === a) continue;
+    const h = (i) => pts[i + 1][0] - pts[i][0], s = (i) => (pts[i + 1][1] - pts[i][1]) / h(i);
+    for (let i = a + 1; i < z; i++) {
+      const s0 = s(i - 1), s1 = s(i), w0 = 2 * h(i) + h(i - 1), w1 = h(i) + 2 * h(i - 1);
+      m[i][0] = m[i][1] = s0 * s1 <= 0 ? 0 : (w0 + w1) / (w0 / s0 + w1 / s1);
+    }
+    m[a][1] = a === 0 && pts[0][0] > 1e-9 ? 0 : z - a === 1 ? s(a) : edge(h(a), h(a + 1), s(a), s(a + 1));
+    m[z][0] = z === pts.length - 1 && pts[z][0] < d - 1e-9 ? 0 : z - a === 1 ? s(a) : edge(h(z - 1), h(z - 2), s(z - 1), s(z - 2));
+  }
+  slopeCache.set(pts, { d, m });
+  return m;
+}
+function smoothAt(pts, b, d) {
+  if (!pts || !pts.length) return null;
+  if (b <= pts[0][0]) return pts[0][1];
+  let lo = 0, hi = pts.length - 1; if (b > pts[hi][0]) return pts[hi][1];
+  while (hi - lo > 1) { const k = (lo + hi) >> 1; if (pts[k][0] < b) lo = k; else hi = k; }  // the first point at or after b
+  const [b0, v0] = pts[lo], [b1, v1] = pts[hi], h = b1 - b0; if (h <= 1e-9) return v1;
+  const m = slopesOf(pts, d), t = (b - b0) / h, u = 1 - t;
+  const v = v0 * (1 + 2 * t) * u * u + m[lo][1] * h * t * u * u + v1 * t * t * (3 - 2 * t) - m[hi][0] * h * t * t * u;
+  return clamp(v, Math.min(v0, v1), Math.max(v0, v1));  // (rounding only)
+}
+// The value of a note's line k ('p' or 'd') at beat b, straight or smooth; null without a line
+const SMOOTH = { p: 'sp', d: 'sd' };
+const lineValue = (x, k, b, d) => (x[SMOOTH[k]] ? smoothAt(x[k], b, d) : lineAt(x[k], b));
 // Freehand: replace the stretch of the line between the last point drawn and this one
 function drawInto(pts, from, b, v) {
   const lo = Math.min(from ?? b, b), hi = Math.max(from ?? b, b);
@@ -978,8 +1383,21 @@ function drawInto(pts, from, b, v) {
   if (from != null && from !== b) keep.push([from, lineAt(pts, from) ?? v]);
   keep.push([b, v]);
   keep.sort((x, y) => x[0] - y[0]);
-  return keep.slice(0, 256);
+  return keep;
 }
+// A drawn line reduced to the few points that keep it within tol, so that it can be adjusted by its points
+function simplify(pts, tol) {
+  if (pts.length < 3) return pts;
+  const [a, b] = [pts[0], pts[pts.length - 1]];
+  let worst = 0, at = 0;
+  for (let k = 1; k < pts.length - 1; k++) {
+    const e = Math.abs(pts[k][1] - lineAt([a, b], pts[k][0]));
+    if (e > worst) { worst = e; at = k; }
+  }
+  return worst <= tol ? [a, b] : [...simplify(pts.slice(0, at + 1), tol).slice(0, -1), ...simplify(pts.slice(at), tol)];
+}
+// The points of a note's line that show and can be dragged: always on the selected note, on others where there is room
+const lineHandles = (G, n) => { const q = ptsOf(n, G.k); return n === roll.sel || n.d * G.pxb >= 12 * q.length ? q : []; };
 function rollGeom() {
   const cv = roll.cv, r = cv.getBoundingClientRect();
   const t = track(), c = clipOf();
@@ -987,10 +1405,11 @@ function rollGeom() {
   const beats = c ? c.len * BPB : 16;
   if (!roll.view || roll.view.clip !== (c && c.id)) roll.view = { clip: c && c.id, x0: 0, span: Math.min(beats, ROLL_SPAN) };
   const V = roll.view;
-  V.span = clamp(V.span, Math.min(beats, BPB), beats);
+  V.span = clamp(V.span, roll.mode === 'notes' ? Math.min(beats, BPB) : MIN_SPAN, beats);
   V.x0 = clamp(V.x0, 0, Math.max(0, beats - V.span));
   const barH = V.span < beats - 1e-9 ? roll.barH : 0;  // the scrollbar along the bottom, when the clip is wider than the view
-  roll.velH = Math.round(clamp(r.height * 0.22, 40, 64));
+  const k = lineKind();
+  roll.velH = Math.round(k ? clamp(r.height * 0.55, 70, 200) : clamp(r.height * 0.22, 40, 64));
   const gridH = r.height - roll.velH - barH;
   const rows = info.highest - info.lowest + 1;
   if (roll.scroll == null || roll.scroll.inst !== t.inst) {
@@ -1001,7 +1420,10 @@ function rollGeom() {
   }
   roll.scroll.top = clamp(roll.scroll.top, 0, Math.max(0, rows - gridH / roll.rowH));
   const pxb = (r.width - roll.keyW) / V.span, x0 = V.x0;
-  return { W: r.width, H: r.height, gridH, barH, barY: r.height - barH, info, c, t, beats, pxb, x0, span: V.span, top: roll.scroll.top,
+  // the lane: values lo..hi of the line being edited (velocity: 0..1)
+  const [lo, hi] = k ? roll.lane[k] : [0, 1], base = gridH + roll.velH - (k ? 7 : 4), tall = roll.velH - (k ? 14 : 10), perPx = (hi - lo) / tall;
+  return { k, lo, hi, perPx, laneY: (v) => base - (v - lo) / perPx, laneV: (y) => lo + (base - y) * perPx,
+    W: r.width, H: r.height, gridH, barH, barY: r.height - barH, info, c, t, beats, pxb, x0, span: V.span, top: roll.scroll.top,
     yOf: (p) => (info.highest - p - roll.scroll.top) * roll.rowH, pOf: (y) => Math.floor(info.highest - roll.scroll.top - y / roll.rowH + 1),
     xOf: (b) => roll.keyW + (b - x0) * pxb, bOf: (x) => (x - roll.keyW) / pxb + x0 };
 }
@@ -1013,6 +1435,9 @@ function drawRoll() {
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   const G = rollGeom();
+  if (roll.pt && roll.pt.n !== roll.sel) roll.pt = null;
+  if (G.k) lineBar();
+  pointBar();
   g.fillStyle = '#17181b'; g.fillRect(0, 0, G.W, G.H);
   if (!G.c) {
     g.fillStyle = '#9aa0a8'; g.font = '14px Tahoma, Verdana, sans-serif';
@@ -1020,7 +1445,7 @@ function drawRoll() {
     return;
   }
   const col = COLOR[G.t.inst];
-  const timeArea = (y0, h) => { g.save(); g.beginPath(); g.rect(roll.keyW, y0, G.W - roll.keyW, h); g.clip(); };
+  const timeArea = (y0, h, left = 0) => { g.save(); g.beginPath(); g.rect(roll.keyW - left, y0, G.W - roll.keyW + left, h); g.clip(); };
   timeArea(0, G.gridH);
   // rows
   for (let p = G.info.highest; p >= G.info.lowest; p--) {
@@ -1043,16 +1468,22 @@ function drawRoll() {
     g.strokeStyle = n === roll.sel ? '#ffd24a' : '#000a'; g.lineWidth = n === roll.sel ? 2 : 1; g.strokeRect(x + 0.5, y + 1.5, w - 1, roll.rowH - 3);
     if (w > 26 && roll.rowH >= 12) { g.fillStyle = '#0b0b0cdd'; g.font = '10px Tahoma, sans-serif'; g.fillText(noteName(n.p), x + 3, y + roll.rowH - 3); }
   }
-  // pitch lines over the notes
-  const mode = rollMode();
+  // pitch lines over the notes, vibrato included
+  const mode = rollMode(), spb = 60 / song.tempo;
+  // the part in view of a value along a note: exact at the line's points, one sample a pixel under vibrato
+  const trace = (n, pts, vib, yOf, smooth) => {
+    const b0 = Math.max(0, G.x0 - n.s), b1 = Math.min(n.d, G.x0 + G.span - n.s); if (b1 <= b0) return false;
+    const at = (b) => ((smooth ? smoothAt(pts, b, n.d) : lineAt(pts, b)) ?? 0) + (vib ? vibratoAt(vib, b * spb) : 0);
+    g.beginPath(); g.moveTo(G.xOf(n.s + b0), yOf(at(b0)));
+    if (vib || smooth) for (let b = b0, step = 1 / G.pxb; b < b1; b += step) g.lineTo(G.xOf(n.s + b), yOf(at(b)));
+    else for (const [b, v] of pts) if (b >= b0 && b <= b1) g.lineTo(G.xOf(n.s + b), yOf(v));
+    g.lineTo(G.xOf(n.s + b1), yOf(at(b1)));
+    return true;
+  };
   if (G.info.expressive) for (const n of G.c.notes) {
-    const pts = n.x && n.x.p; if (!pts || !pts.length) continue;
-    const yc = G.yOf(n.p) + roll.rowH / 2, steps = Math.max(8, Math.ceil(n.d * G.pxb / 2));
-    g.beginPath();
-    for (let k = 0; k <= steps; k++) {
-      const b = n.d * k / steps, y = yc - (lineAt(pts, b) / 100) * roll.rowH;
-      k ? g.lineTo(G.xOf(n.s + b), y) : g.moveTo(G.xOf(n.s + b), y);
-    }
+    const pts = ptsOf(n, 'p'), vib = n.x && n.x.v; if (!pts.length && !vib) continue;
+    const yc = G.yOf(n.p) + roll.rowH / 2;
+    if (!trace(n, pts, vib, (v) => yc - (v / 100) * roll.rowH, n.x.sp)) continue;
     g.strokeStyle = mode === 'pitch' ? '#ffffff' : '#ffffffaa'; g.lineWidth = mode === 'pitch' ? 2 : 1.4; g.stroke();
   }
   // bar numbers along the top of the grid (the song's bars)
@@ -1070,16 +1501,38 @@ function drawRoll() {
   const vy = G.gridH;
   g.fillStyle = '#111214'; g.fillRect(0, vy, G.W, roll.velH);
   g.fillStyle = '#3a3d43'; g.fillRect(0, vy, G.W, 1);
-  g.fillStyle = '#8b9099'; g.font = '11px Tahoma, sans-serif'; g.fillText(mode === 'dyn' ? 'Dynamics' : 'Velocity', 6, vy + 16);
-  timeArea(vy, roll.velH);
-  const laneY = (v) => vy + roll.velH - 4 - (roll.velH - 10) * v;
-  if (mode === 'dyn') for (const n of G.c.notes) {
-    const pts = n.x && n.x.d, x0 = G.xOf(n.s), x1 = G.xOf(n.s + n.d);
-    g.fillStyle = '#ffffff0d'; g.fillRect(x0, vy + 4, x1 - x0 - 1, roll.velH - 8);
-    g.beginPath();
-    if (pts && pts.length) { const steps = Math.max(4, Math.ceil((x1 - x0) / 3)); for (let k = 0; k <= steps; k++) { const b = n.d * k / steps; const y = laneY(lineAt(pts, b)); k ? g.lineTo(G.xOf(n.s + b), y) : g.moveTo(G.xOf(n.s + b), y); } g.setLineDash([]); }
-    else { g.moveTo(x0, laneY(n.v)); g.lineTo(x1 - 1, laneY(n.v)); g.setLineDash([3, 3]); }
-    g.strokeStyle = n === roll.sel ? '#ffd24a' : col; g.lineWidth = 2; g.stroke(); g.setLineDash([]);
+  g.fillStyle = '#8b9099'; g.font = '11px Tahoma, sans-serif'; if (!G.k) g.fillText('Velocity', 6, vy + 16);
+  if (G.k) {  // the lane's scale
+    const per = LINES[G.k].per, raw = (G.hi - G.lo) * per / (roll.velH / 26), ten = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map((q) => q * ten).find((q) => q >= raw), digits = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+    g.textAlign = 'right'; g.font = '10px Tahoma, sans-serif';
+    for (let i = Math.ceil(G.lo * per / step - 1e-9); i * step <= G.hi * per + 1e-9; i++) {
+      const y = Math.round(G.laneY(i * step / per));
+      g.fillStyle = G.k === 'p' && i === 0 ? '#4d525b' : '#26282d'; g.fillRect(roll.keyW, y, G.W, 1);
+      g.fillStyle = '#8b9099'; g.fillText((G.k === 'p' && i > 0 ? '+' : '') + (i * step).toFixed(digits) + (G.k === 'd' ? '%' : ''), roll.keyW - 6, y + 3);
+    }
+    g.textAlign = 'left';
+  }
+  timeArea(vy + 1, roll.velH - 1, G.k ? 6 : 0);  // room for a point at the left edge
+  // the selected note is drawn last, and notes sounding with it are dimmed
+  const S = G.c.notes.includes(roll.sel) ? roll.sel : null, over = (n) => S && n !== S && n.s < S.s + S.d - 1e-9 && n.s + n.d > S.s + 1e-9;
+  if (G.k) for (const n of S ? [...G.c.notes.filter((m) => m !== S), S] : G.c.notes) {
+    g.globalAlpha = over(n) ? 0.3 : 1;
+    const pts = ptsOf(n, G.k), vib = G.k === 'p' && n.x && n.x.v, x0 = Math.max(roll.keyW - 6, G.xOf(n.s)), x1 = Math.min(G.W, G.xOf(n.s + n.d));
+    if (x1 < roll.keyW - 6 || x0 > G.W) continue;
+    g.fillStyle = n === roll.sel ? '#ffffff16' : '#ffffff0d'; g.fillRect(x0, vy + 4, x1 - x0 - 1, roll.velH - 8);
+    const smooth = pts.length > 1 && n.x[SMOOTH[G.k]];
+    if (smooth && n === roll.sel && trace(n, pts, null, G.laneY)) { g.setLineDash([2, 4]); g.strokeStyle = '#ffffff66'; g.lineWidth = 1; g.stroke(); g.setLineDash([]); }  // the straight line, to compare
+    if (vib && trace(n, pts, vib, G.laneY, smooth)) { g.strokeStyle = '#ffffff88'; g.lineWidth = 1; g.stroke(); }
+    if (trace(n, pts.length ? pts : [[0, LINES[G.k].flat(n)]], null, G.laneY, smooth)) {
+      g.setLineDash(pts.length ? [] : [3, 3]); g.strokeStyle = n === roll.sel ? '#ffd24a' : col; g.lineWidth = 2; g.stroke(); g.setLineDash([]);
+    }
+    lineHandles(G, n).forEach((q, i) => {
+      const x = G.xOf(n.s + q[0]), y = G.laneY(q[1]);
+      if (q[0] > n.d + 1e-6 || x < roll.keyW - 6 || x > G.W + 6) return;
+      const held = roll.pt && roll.pt.n === n && roll.pt.k === G.k && roll.pt.i === i;
+      g.beginPath(); g.arc(x, y, held ? 5.5 : 4, 0, 7); g.fillStyle = held ? '#fff' : '#111214'; g.fill();
+      g.strokeStyle = n === roll.sel ? '#ffd24a' : col; g.lineWidth = 2; g.stroke();
+    });
   } else for (const n of G.c.notes) {
     const x = G.xOf(n.s), h = (roll.velH - 10) * n.v;
     g.fillStyle = n === roll.sel ? '#ffd24a' : col; g.fillRect(x, vy + roll.velH - 4 - h, 4, h);
@@ -1122,6 +1575,17 @@ function rollScrollTo(x0, byUser) {
     const pb = (playing && ctx ? songBeatAt(ctx.currentTime) : posBeat) - G.c.bar * BPB;
     return x >= roll.keyW && pb >= 0 && pb <= G.beats && Math.abs(x - G.xOf(pb)) <= 4;
   };
+  // the line's point under the pointer (the selected note's first): { n, k, i }
+  const pointHit = (G, x, y) => {
+    let best = null, bd = 9;
+    for (const n of G.c.notes) lineHandles(G, n).forEach(([b, v], i) => {
+      if (b > n.d + 1e-6) return;
+      const d = Math.hypot(x - G.xOf(n.s + b), y - G.laneY(v)) - (n === roll.sel ? 3 : 0);
+      if (d < bd) { bd = d; best = { n, k: G.k, i }; }
+    });
+    return best;
+  };
+  const inLane = (G, y) => y >= G.gridH && y < G.gridH + roll.velH;
   cv.addEventListener('pointerdown', (e) => {
     const G = rollGeom(); if (!G.c) return;
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
@@ -1133,19 +1597,29 @@ function rollScrollTo(x0, byUser) {
       else rollScrollTo(G.x0 + (x < th.x ? -1 : 1) * G.span * 0.9, true);
       return;
     }
-    if (onPlayhead(G, x)) { roll.drag = { mode: 'seek' }; seekStart(); return; }
+    const point = G.k && inLane(G, y) && x >= roll.keyW - 9 ? pointHit(G, x, y) : null;
+    // the playhead can be dragged, except in a line's lane, where a line often starts right at it
+    if (!(G.k && y >= G.gridH) && onPlayhead(G, x)) { roll.drag = { mode: 'seek' }; seekStart(); return; }
     const spanAt = (x0) => G.c.notes.filter((n) => x0 >= G.xOf(n.s) && x0 <= G.xOf(n.s + n.d));
-    if (roll.mode === 'pitch' && y < G.gridH && x >= roll.keyW) {
-      // the note under the pointer's time whose row is nearest
-      const cands = spanAt(x); if (!cands.length) return;
-      const n = cands.reduce((a, m) => (Math.abs(G.yOf(m.p) - y) < Math.abs(G.yOf(a.p) - y) ? m : a));
-      roll.sel = n; roll.drag = { mode: 'pitchline', n, last: null };
-      pitchPoint(G, x, y); return;
+    if (point) {  // a point of the line: the ends stay at the note's ends, the others move between their neighbours
+      const [b, v] = ptsOf(point.n, G.k)[point.i], ends = b <= 1e-9 || b >= point.n.d - 1e-9;
+      roll.sel = point.n; roll.pt = point;
+      roll.drag = { mode: 'point', p: point, b, v, ends, x, y, x0: x, y0: y, moved: false };
+      drawRoll(); return;
     }
-    if (roll.mode === 'dyn' && y >= G.gridH) {
-      const cands = spanAt(x); if (!cands.length) return;
-      roll.sel = cands[0]; roll.drag = { mode: 'dynline', n: cands[0], last: null };
-      dynPoint(G, x, y); return;
+    if (G.k && x >= roll.keyW) {  // a click selects the note (or none); the Point and Draw tools then edit its line
+      const lane = y >= G.gridH, under = spanAt(x), near = (a, m) => (Math.abs(G.yOf(m.p) + roll.rowH / 2 - y) < Math.abs(G.yOf(a.p) + roll.rowH / 2 - y) ? m : a);
+      const n = lane ? (under.includes(roll.sel) ? roll.sel : under[0]) : G.k === 'p' && under.length ? under.reduce(near) : hit(G, x, y);
+      roll.sel = n || null; roll.pt = null;
+      if (n && lane && roll.tool === 'point') {  // place a point here, held until the button is released
+        const flat = LINES[G.k].flat(n), pts = ptsOf(n, G.k).length ? ptsOf(n, G.k) : [[0, flat], [n.d, flat]], b = drawnBeat(G, n, x), v = drawnValue(G, n, y, true);
+        rememberLines();
+        setLine(n, G.k, drawInto(pts, null, b, v));
+        roll.pt = { n, k: G.k, i: n.x[G.k].findIndex((q) => q[0] === b) };
+        roll.drag = { mode: 'point', p: roll.pt, b, v, ends: b <= 1e-9 || b >= n.d - 1e-9, x, y, x0: x, y0: y, moved: true };
+      }
+      if (n && roll.tool === 'draw' && (lane || G.k === 'p')) roll.drag = { mode: 'line', n, lane, last: null, x0: x, y0: y };
+      drawRoll(); return;
     }
     if (y >= G.gridH) {  // velocity lane
       roll.drag = { mode: 'vel' };
@@ -1171,21 +1645,32 @@ function rollScrollTo(x0, byUser) {
     }
     drawRoll();
   });
-  function pitchPoint(G, x, y) {
+  // Drawn values are rounded to a neat step finer than a pixel, so a closer zoom draws more exactly
+  const neat = (v, perPx) => { const q = 10 ** Math.floor(Math.log10(perPx)); return tidy(Math.round(v / q) * q); };
+  const drawnBeat = (G, n, x) => clamp(neat(G.bOf(x) - n.s, 1 / G.pxb), 0, n.d);
+  const drawnValue = (G, n, y, lane) => clamp(lane ? neat(G.laneV(y), G.perPx) : neat((G.yOf(n.p) + roll.rowH / 2 - y) / roll.rowH * 100, 100 / roll.rowH), ...LINES[G.k].hard);
+  function drawLine(G, x, y) {
     const d = roll.drag, n = d.n;
-    const b = Math.round(clamp(G.bOf(x) - n.s, 0, n.d) * 256) / 256;
-    const c = Math.round(clamp((G.yOf(n.p) + roll.rowH / 2 - y) / roll.rowH * 100, -1200, 1200));
-    n.x = n.x || {};
-    n.x.p = drawInto(n.x.p || [], d.last, b, c);
+    if (d.last == null) {
+      if (Math.hypot(x - d.x0, y - d.y0) < 4) return;  // still a click
+      rememberLines();
+      const b0 = drawnBeat(G, n, d.x0);
+      setLine(n, G.k, drawInto(ptsOf(n, G.k), null, b0, drawnValue(G, n, d.y0, d.lane)));
+      d.last = b0;
+    }
+    const b = drawnBeat(G, n, x), v = drawnValue(G, n, y, d.lane);
+    setLine(n, G.k, drawInto(ptsOf(n, G.k), d.last, b, v));
+    if (!d.lane) showValues(G.k, [v]);
     d.last = b; drawRoll();
   }
-  function dynPoint(G, x, y) {
-    const d = roll.drag, n = d.n;
-    const b = Math.round(clamp(G.bOf(x) - n.s, 0, n.d) * 256) / 256;
-    const v = Math.round(clamp((G.gridH + roll.velH - 4 - y) / (roll.velH - 10), 0, 1) * 100) / 100;
-    n.x = n.x || {};
-    n.x.d = drawInto(n.x.d || [], d.last, b, v);
-    d.last = b; drawRoll();
+  function movePoint(G, x, y, fine) {
+    const d = roll.drag;
+    if (!d.moved) { if (Math.hypot(x - d.x0, y - d.y0) < 3) return; d.moved = true; rememberLines(); }  // (from here the point keeps up with the pointer, those first pixels included)
+    const f = fine ? 0.1 : 1;  // Shift: ten times finer
+    d.b = clamp(d.b + (x - d.x) * f / G.pxb, ...pointBounds(d.p)); d.v = clamp(d.v - (y - d.y) * f * G.perPx, ...LINES[G.k].hard);
+    d.x = x; d.y = y;
+    placePoint(d.p, d.ends ? ptsOf(d.p.n, G.k)[d.p.i][0] : neat(d.b, f / G.pxb), neat(d.v, f * G.perPx));
+    drawRoll();
   }
   function setVel(G, x, y) {
     const v = clamp((G.gridH + roll.velH - 4 - y) / (roll.velH - 10), 0.05, 1);
@@ -1198,7 +1683,7 @@ function rollScrollTo(x0, byUser) {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (!roll.drag) {
       const n = y < G.gridH ? hit(G, x, y) : null;
-      cv.style.cursor = G.barH && y >= G.barY ? 'default' : onPlayhead(G, x) ? 'ew-resize' : roll.mode !== 'notes' ? 'crosshair' : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
+      cv.style.cursor = G.barH && y >= G.barY ? 'default' : G.k && inLane(G, y) && pointHit(G, x, y) ? 'grab' : !(G.k && y >= G.gridH) && onPlayhead(G, x) ? 'ew-resize' : G.k ? (roll.tool !== 'select' && x >= roll.keyW && (inLane(G, y) || (roll.tool === 'draw' && G.k === 'p' && y < G.gridH)) && G.c.notes.some((m) => x >= G.xOf(m.s) && x <= G.xOf(m.s + m.d)) ? CURSORS[roll.tool] : 'default') : y >= G.gridH ? 'ns-resize' : (x < roll.keyW ? 'pointer' : (n ? (G.xOf(n.s) + n.d * G.pxb - x < 7 ? 'ew-resize' : 'move') : 'crosshair'));
       return;
     }
     const d = roll.drag, snap = +$('#snap').value;
@@ -1207,8 +1692,8 @@ function rollScrollTo(x0, byUser) {
       if (x > G.W - 24) rollScrollTo(G.x0 + 0.25, true); else if (x < roll.keyW + 24) rollScrollTo(G.x0 - 0.25, true);  // dragged to an edge
       seekTo(G.c.bar * BPB + clamp(G.bOf(x), 0, G.beats)); return;
     }
-    if (d.mode === 'pitchline') { pitchPoint(G, x, y); return; }
-    if (d.mode === 'dynline') { dynPoint(G, x, y); return; }
+    if (d.mode === 'line') { drawLine(G, x, y); return; }
+    if (d.mode === 'point') { movePoint(G, x, y, e.shiftKey); return; }
     if (d.mode === 'vel') { setVel(G, x, y); return; }
     if (d.mode === 'key') return;
     if (d.mode === 'move') {
@@ -1221,17 +1706,27 @@ function rollScrollTo(x0, byUser) {
     drawRoll();
   });
   cv.addEventListener('pointerup', () => {
+    const d = roll.drag;
+    if (d && ((d.mode === 'line' && d.last == null) || (d.mode === 'point' && !d.moved))) { roll.drag = null; return; }  // a click: it only selected
+    if (d && d.mode === 'line') { const G = rollGeom(); setLine(d.n, G.k, simplify(ptsOf(d.n, G.k), 1.5 * (d.lane ? G.perPx : 100 / roll.rowH / 2))); }
     if (roll.drag && roll.drag.mode === 'seek') seekEnd();
     else if (roll.drag && roll.drag.mode !== 'key' && roll.drag.mode !== 'hscroll') { renderArrange(); renderInspector(); changed(); }
     roll.drag = null;
+    if (d && d.mode === 'line') drawRoll();
   });
   cv.addEventListener('dblclick', (e) => {
     const G = rollGeom(); if (!G.c) return;
     const r = cv.getBoundingClientRect();
-    if (roll.mode !== 'notes') {
-      const x = e.clientX - r.left, which = G.c.notes.filter((n) => x >= G.xOf(n.s) && x <= G.xOf(n.s + n.d));
-      for (const n of which) if (n.x) { if (roll.mode === 'pitch') delete n.x.p; else delete n.x.d; if (!n.x.p && !n.x.d) delete n.x; }
-      drawRoll(); renderArrange(); changed(); return;
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (G.k) {  // in the lane: removes the point there, or adds one
+      if (roll.tool !== 'select' || !inLane(G, y) || x < roll.keyW - 9) return;
+      const at = pointHit(G, x, y); if (at) { roll.sel = at.n; deletePoint(at); return; }
+      const under = G.c.notes.filter((m) => x >= G.xOf(m.s) && x <= G.xOf(m.s + m.d)), n = under.includes(roll.sel) ? roll.sel : under[0];
+      if (!n) return;
+      rememberLines();
+      const b = drawnBeat(G, n, x), flat = LINES[G.k].flat(n), pts = ptsOf(n, G.k).length ? ptsOf(n, G.k) : [[0, flat], [n.d, flat]];  // no line yet: a level one
+      setLine(n, G.k, drawInto(pts, null, b, drawnValue(G, n, y, true)));
+      roll.sel = n; roll.pt = { n, k: G.k, i: n.x[G.k].findIndex((q) => q[0] === b) }; linesEdited(); return;
     }
     const n = hit(G, e.clientX - r.left, e.clientY - r.top);
     if (n) { G.c.notes = G.c.notes.filter((m) => m !== n); roll.sel = null; drawRoll(); renderArrange(); changed(); }
@@ -1240,9 +1735,15 @@ function rollScrollTo(x0, byUser) {
     if (!clipOf()) return;
     e.preventDefault();
     const G = rollGeom(), d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    const y = e.clientY - cv.getBoundingClientRect().top;
+    if (G.k && inLane(G, y) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {  // zoom in value, keeping the value under the pointer in place
+      const K = LINES[G.k], v = clamp(G.laneV(y), G.lo, G.hi), f = clamp(Math.exp(d / 300) * (G.hi - G.lo), K.gap / 10, K.hard[1] - K.hard[0]) / (G.hi - G.lo);
+      const lo = Math.max(K.hard[0], v - (v - G.lo) * f); roll.lane[G.k] = [lo, Math.min(K.hard[1], lo + (G.hi - G.lo) * f)];
+      drawRoll(); return;
+    }
     if (e.ctrlKey || e.metaKey) {  // zoom in time, keeping the beat under the pointer in place
       const x = e.clientX - cv.getBoundingClientRect().left, at = G.bOf(Math.max(x, roll.keyW));
-      roll.view.span = clamp(G.span * Math.exp(d / 300), Math.min(G.beats, BPB), G.beats);
+      roll.view.span = clamp(G.span * Math.exp(d / 300), G.k ? MIN_SPAN : Math.min(G.beats, BPB), G.beats);
       rollScrollTo(at - (Math.max(x, roll.keyW) - roll.keyW) / ((G.W - roll.keyW) / roll.view.span), true);
     } else if (e.altKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) rollScrollTo(G.x0 + d / G.pxb, true);
     else { roll.scroll.top += e.deltaY / roll.rowH / 2; drawRoll(); }
@@ -1259,7 +1760,7 @@ function audition(p, vel = 0.75, short = false) {
   ensureAudio(); ctx.resume(); applyMix();
   const info = engine.byId[t.inst];
   p = clamp(p, info.lowest, info.highest);
-  const spec = { inst: t.inst, note: p, vel: Math.round(vel * 20) / 20, hold: short ? 0.3 : (info.sustained ? 2.5 : 1.5), params: t.params, curve: [0, 0] };
+  const spec = { inst: t.inst, note: p, vel: Math.round(vel * 20) / 20, hold: short ? 0.3 : (info.sustained ? 2.5 : 1.5), params: t.params, lines: '', curve: [0, 0] };
   if (!info.sustained && !['piano', 'guitar'].includes(t.inst)) spec.hold = 0;
   const key = `${p}`;
   const start = performance.now();
@@ -2204,7 +2705,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space') { e.preventDefault(); play(); return; }
   if (e.key === 'Home') { $('#btn-home').click(); return; }
   if (e.key === 'l' && !e.ctrlKey && !e.metaKey && down.size === 0 && !KEYS.includes('l')) { $('#btn-loop').click(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); restoreTrack(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (!undoLines()) restoreTrack(); return; }
+  if (lineKeys(e)) { e.preventDefault(); return; }
   if ((e.key === 'Delete' || e.key === 'Backspace') && mainView === 'stage' && stageSel && stageSel.type === 'track' && !(tab === 'roll' && roll.sel)) {
     const t = song.tracks.find((x) => x.id === stageSel.id);
     if (t) { e.preventDefault(); removeTrack(t); return; }
@@ -2260,7 +2762,7 @@ function loadSong(next) {
   if (playing) pause();
   for (const b of buses.values()) { try { b.an.disconnect(); } catch (e) { /* gone */ } }
   buses.clear();
-  song = next;
+  song = modernLines(next);
   if (!song.stage) song.stage = defaultStage();
   fixStage(song.stage);
   if (!song.tracks || !song.tracks.length) song.tracks = emptySong().tracks;
@@ -2570,12 +3072,14 @@ function midiBytes() {
       const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = Math.max(0, Math.min(127, n.p));
       const vel = Math.max(1, Math.min(127, Math.round(n.v * 127)));
       const x = expressive && n.x;
-      if (x && x.p && x.p.length) {
-        for (const [b, cents] of x.p) if (b <= d) ev.push({ tick: at(b0 + b), order: 3, bytes: bend(cents) });
+      // MIDI has no sloping lines: a step every 1/64 beat (about 8 ms) where the value has changed
+      const steps = (value, bytes) => { let last = ''; for (let k = 0; k <= d * 64 + 1e-9; k++) { const m = bytes(value(k / 64)), now = m.join(); if (now !== last) ev.push({ tick: at(b0 + k / 64), order: 3, bytes: m }); last = now; } };
+      if (x && (x.v || (x.p && x.p.length))) {
+        steps((b) => (lineValue(x, 'p', b, n.d) ?? 0) + (x.v ? vibratoAt(x.v, b * 60 / song.tempo) : 0), bend);
         ev.push({ tick: at(b0 + d), order: 5, bytes: bend(0) });
       }
       if (x && x.d && x.d.length) {
-        for (const [b, v] of x.d) if (b <= d) ev.push({ tick: at(b0 + b), order: 3, bytes: [0xB0 | ch, 11, Math.max(0, Math.min(127, Math.round(v * 127)))] });
+        steps((b) => lineValue(x, 'd', b, n.d), (v) => [0xB0 | ch, 11, Math.max(0, Math.min(127, Math.round(v * 127)))]);
         ev.push({ tick: at(b0 + d), order: 5, bytes: [0xB0 | ch, 11, 127] });
       }
       ev.push({ tick: at(b0), order: 4, bytes: [0x90 | ch, p, vel] });
@@ -2645,6 +3149,7 @@ window.addEventListener('beforeunload', (e) => { if (project.dirty && !desk) { e
 async function boot() {
   await store.load();
   loadCustoms();
+  loadLinePresets();
   loadRecent();
   let oldDemo = false;  // the earlier demo, untouched: it gives way to the new one (an edited copy is kept)
   try {
@@ -2656,7 +3161,7 @@ async function boot() {
   song = demoSong();
   try {
     const saved = JSON.parse(store.get(SONG_KEY) || 'null');
-    if (saved && saved.tracks && saved.tracks.length && !oldDemo) { song = saved; uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
+    if (saved && saved.tracks && saved.tracks.length && !oldDemo) { song = modernLines(saved); uid = 1 + Math.max(...song.tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])); }
   } catch (e) { /* no storage */ }
   $('#tempo').value = song.tempo;
   barW = +$('#zoom').value;

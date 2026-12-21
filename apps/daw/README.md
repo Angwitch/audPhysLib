@@ -17,6 +17,7 @@ engine/studio.hpp/.cpp        room responses and radiation patterns for the stag
 engine/wasm_api.cpp           the C interface the browser calls
 desktop/                      the desktop program: the same page in a native window, the engine native
                               (see desktop/README.md)
+engine/wasm/mutex             stand-in locks for the browser build, which has one thread per engine
 build_wasm.sh                 builds web/audphys_daw.wasm (clang wasm32 + WASI sysroot)
 web/                          the app: index.html, daw.css, daw.js, engine.worker.js, audphys_daw.wasm
 ```
@@ -123,12 +124,35 @@ tracks using it); × in the list removes one (the tracks keep their sound).
 ## Playing lines (bowed strings and clarinet)
 
 For instruments that are played continuously, the piano roll has three modes: Notes, Pitch line and
-Dynamics line. A pitch line is drawn over a note (one row = a semitone): vibrato, slides, bends. A
-dynamics line is drawn in the lane below: bow speed and force together for the strings, breath pressure
-for the clarinet. Presets (Vibrato, Slide in, Swell, Fade, Clear) apply to the selected note, or to the
-whole clip. The engine follows the lines as the note plays: the string's or bore's modes are rescaled
-every 32 samples (`ModalBank::set_frequency_scale` through `Instrument::retune`), so a slide is a real
-change of stopped length while the bow keeps driving the string.
+Dynamics line. The pitch line bends the note (cents, up to an octave either way); the dynamics line is bow
+speed and force together for the strings, breath pressure for the clarinet. Both are edited the same way,
+in the lane below the notes (a pitch line can also be drawn over the note itself, one row = a semitone):
+
+- **Presets** set the line of the selected note or the whole clip (click, or keys 1-9). Some stretch with
+  the note (Swell, Bend up); others keep their speed, counted from the note's start (Slide in, Scoop) or
+  its end (Fall off). "Save as preset…" keeps the selected note's shape and asks which of these it is;
+  saving under an existing name updates that preset (↺ resets a built-in). Presets are kept with the
+  custom instruments, not in the project file.
+- **Tools**, each with its own cursor: **Select** (the arrow, the default) picks notes and points and drags
+  points (Shift: ten times finer); **Point** places a point where you click in the lane; **Draw** draws
+  freehand, reduced to the points that keep the line within about a pixel and a half. Esc returns to Select.
+- **Exact values**: a selected point's time (ms or beats) and value can be typed; the arrow keys nudge it by
+  1 ms and 1 cent or 1% (Shift: a tenth); Delete or "Remove point" removes it. With Select, a double-click
+  adds or removes a point too.
+- **Lowest / Highest** (Quietest / Loudest) stretch the line between two values, keeping its shape.
+- **Straight / Smooth**: how the points are joined, for each line of each note. Smooth is a monotone cubic
+  (PCHIP): it passes through every point, never leaves the range between two neighbours, and eases into the
+  flat part where a line starts or ends inside the note. The page cuts it into straight steps of at most
+  2 ms for the engine. The straight line stays visible, dotted, on the selected note.
+- **Vibrato** is kept as numbers on top of the pitch line: depth, rate, when it starts and how long it takes
+  to grow. Songs saved with vibrato drawn into the line are converted when they open.
+- **Zoom**: the wheel over the lane zooms its values, Ctrl+wheel zooms time (down to 1/256 beat across),
+  Fit shows the selected note. Ctrl+Z undoes changes to the lines.
+
+Values are double precision and are passed to the engine unrounded, with as many points as a line needs. The
+engine reads dynamics at every sample and pitch every 32 samples (0.67 ms at 48 kHz): the string's or
+bore's modes are rescaled (`ModalBank::set_frequency_scale` through `Instrument::retune`), so a slide is a
+real change of stopped length while the bow keeps driving the string.
 
 ## Modifying instruments
 

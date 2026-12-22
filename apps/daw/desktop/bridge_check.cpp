@@ -99,7 +99,7 @@ int main() {
 	std::printf("Many notes at once\n");
 	{
 		// a mix that exercises every shared cache: bowed intonation, guitar tuning, marimba bars, glockenspiel
-		// lengths, clarinet calibration, a timpani of another size
+		// lengths, clarinet calibration, a timpani of another size, drum and hi-hat designs
 		struct Job { std::string req; std::string out; };
 		std::vector<Job> jobs;
 		const char* reqs[] = {
@@ -107,7 +107,8 @@ int main() {
 			"[8, 43, 0.7, 1.0, [0.1, 1, 0.8, 1, 0.69, 1.1], [0, 0]]", "[1, 47, 0.8, 0.5, [0.15, 0.35, 1, 1.1, 0.65, 1, 1], [0, 0]]",
 			"[2, 60, 0.8, 0.5, [0.45, 0.38, 0.008, 1, 1.2], [0, 0]]", "[3, 88, 0.8, 0.5, [0.7, 0.45, 2e-4, 1, 7, 30], [0, 0]]",
 			"[5, 62, 0.8, 1.0, [0.35, 1, 0.2, 7.0, 1.1], [0, 0]]", "[4, 45, 0.8, 0.5, [0.4, 0.75, 1e-3, 1.05, 1, 1], [0, 0]]",
-			"[0, 48, 0.8, 0.5, [1, 0.125, 0.6, 0.8, 1, 2, 1], [0, 0]]" };
+			"[0, 48, 0.8, 0.5, [1, 0.125, 0.6, 0.8, 1, 2, 1], [0, 0]]", "[11, 55, 0.8, 0, [0.6, 0.2, 14, 0.5, 1, 14, 6, 0.9], [0, 0]]",
+			"[13, 46, 0.8, 0.3, [0.75, 0.85, 4e-4, 60, 0, 14, 1.1], [0, 0]]" };
 		for (int round = 0; round < 3; ++round)
 			for (const char* r : reqs) jobs.push_back({ r, {} });
 		std::atomic<int> done{ 0 };
@@ -123,7 +124,7 @@ int main() {
 			const auto a = bridge::parse(j.out), b = bridge::parse(bridge::render(j.req));
 			same = same && a.fields.at("L").text == b.fields.at("L").text && a.fields.at("R").text == b.fields.at("R").text;
 		}
-		check(same, "27 notes on 8 threads: every sample identical to rendering them one at a time");
+		check(same, "33 notes on 8 threads: every sample identical to rendering them one at a time");
 		std::printf("        (%.1f s on 8 threads, %u cores)\n", parallel, std::thread::hardware_concurrency());
 	}
 

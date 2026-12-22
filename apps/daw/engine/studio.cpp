@@ -15,20 +15,10 @@ Walls flat_walls(double alpha) {
 }
 
 namespace {
-// The walls in bands between the octave centres: edges at 250, 500, 1000, 2000, 4000 and 8000 Hz. The
-// band below 250 Hz takes the 125 Hz octave; each band between two octaves the mean of the two; the
-// bands above 4 kHz the 4 kHz octave.
-audphys::room::Absorption absorption_of(const Walls& w) {
-	audphys::room::Absorption a{ { 250, 500, 1000, 2000, 4000, 8000 }, std::vector<std::array<double, 6>>(7) };
-	auto ok = [](double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 0.99) : 0.1; };  // never throw inside WebAssembly
-	for (std::size_t s = 0; s < std::size_t(SURFACES); ++s) {
-		const auto& o = w[s];  // 125, 250, 500, 1000, 2000, 4000 Hz
-		a.bands[0][s] = ok(o[0]);
-		for (std::size_t b = 1; b <= 4; ++b) a.bands[b][s] = ok(0.5 * (o[b] + o[b + 1]));  // between o[b] and o[b + 1]
-		a.bands[5][s] = ok(o[5]);
-		a.bands[6][s] = ok(o[5]);
-	}
-	return a;
+audphys::room::Absorption absorption_of(Walls w) {
+	for (auto& surface : w)
+		for (double& v : surface) v = std::isfinite(v) ? std::clamp(v, 0.0, 0.99) : 0.1;  // never throw inside WebAssembly
+	return audphys::room::Absorption::from_octaves(w);
 }
 }
 

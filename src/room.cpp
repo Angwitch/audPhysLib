@@ -46,6 +46,17 @@ std::size_t Absorption::band_of(double f) const {
 	return std::size_t(std::upper_bound(edges.begin(), edges.end(), f) - edges.begin());
 }
 
+Absorption Absorption::from_octaves(const std::array<std::array<double, 6>, 6>& octaves) {
+	Absorption a{ { 250, 500, 1000, 2000, 4000, 8000 }, std::vector<std::array<double, 6>>(7) };
+	for (std::size_t s = 0; s < 6; ++s) {
+		const auto& o = octaves[s];
+		a.bands[0][s] = o[0];
+		for (std::size_t b = 1; b <= 4; ++b) a.bands[b][s] = 0.5 * (o[b] + o[b + 1]);
+		a.bands[5][s] = a.bands[6][s] = o[5];
+	}
+	return a;
+}
+
 Absorption Absorption::flat(const Shoebox& room) { return { {}, { room.absorption } }; }
 
 namespace {

@@ -188,3 +188,16 @@ TEST(bar_close_mode_pairs_are_found) {
 		CHECK(m.count() == reference);
 	}
 }
+
+// A bar of another wood, scaled by same_pitch_scale, keeps every frequency
+TEST(bars_same_pitch_scale) {
+	using namespace audphys;
+	const double nu = 0.3, k = bars::same_pitch_scale(2e10, 1050.0, 1.17e10, 745.0);
+	auto make = [&](double E, double rho, double s) {
+		const double b = 0.05 * s, h = 0.02 * s;
+		return bars::BarModes(bars::Bar::isotropic(0.3 * s, b * h, b * h * h * h / 12.0, E, nu, rho, 5.0 / 6.0), bars::BoundaryConditions::Free, bars::BoundaryConditions::Free, 6e4);
+	};
+	const auto a = make(2e10, 1050.0, 1.0), b = make(1.17e10, 745.0, k);
+	CHECK(a.count() >= 3 && k < 1.0);
+	for (std::size_t n = 0; n < 3; ++n) CHECK_NEAR(b.omega(n), a.omega(n), 1e-9);
+}

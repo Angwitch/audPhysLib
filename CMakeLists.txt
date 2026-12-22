@@ -17,6 +17,7 @@ add_library(audphys STATIC
 	src/oscillators.cpp
 	src/pipes.cpp
 	src/plates.cpp
+	src/signal.cpp
 	src/special.cpp
 	src/strings.cpp
 )

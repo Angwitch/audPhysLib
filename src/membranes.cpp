@@ -1,4 +1,5 @@
 #include "audphys/membranes.hpp"
+#include "audphys/linalg.hpp"
 #include "audphys/special.hpp"
 #include "audphys/tools.hpp"
 
@@ -231,6 +232,149 @@ ModalModel modal_model(const std::vector<AirLoadedMode>& modes, double radius) {
 ModalModel air_loaded_model(const CircularMembrane& mem, const Air& air, double omega_max, double eta, double cavity_volume,
                             int faces) {
 	return modal_model(air_loaded_modes(mem, air, omega_max, eta, cavity_volume, faces), mem.get_radius());
+}
+
+// ---- Two heads on one shell ------------------------------------------------------------------
+
+TwoHeads::TwoHeads(const CircularMembrane& struck_, const CircularMembrane& other_, double depth, const Air& air, double j_max, bool both)
+	: struck(struck_), other(other_), length(depth) {
+	const double a = struck.get_radius();
+	if (!(depth > 0.0) || !(j_max > 0.0)) throw std::invalid_argument("TwoHeads: need depth, j_max > 0");
+	if (std::abs(other.get_radius() - a) > 1e-9 * a) throw std::invalid_argument("TwoHeads: both heads need the same radius");
+	// both heads up to the same Bessel zero, so that both shapes are resolved alike
+	std::array<std::vector<AirLoadedMode>, 2> own;
+	for (std::size_t h = 0; h < 2; ++h) {
+		const CircularMembrane& mem = head(h);
+		own[h] = air_loaded_modes(mem, air, j_max / a * std::sqrt(mem.get_tension() / mem.get_sigma()), 0.0, 0.0, 2);
+	}
+	// the (0, n) modes of both heads, joined by the air; S: the volume each pushes inward
+	std::vector<AirLoadedMode> axial;
+	std::vector<std::size_t> of;
+	std::vector<double> S;
+	for (std::size_t h = 0; h < 2; ++h)
+		for (const auto& md : own[h]) if (md.m == 0) {
+			axial.push_back(md);
+			of.push_back(h);
+			S.push_back((h ? -1.0 : 1.0) * 2.0 * PI * a * a * bessel(1.0, md.j) / md.j);
+		}
+	const std::size_t N = axial.size();
+	const double spring = air.get_rho() * air.get_c() * air.get_c() / (PI * a * a * depth);
+	linalg::Matrix A(N, N), V;
+	linalg::Vector w2;
+	for (std::size_t i = 0; i < N; ++i)
+		for (std::size_t j = 0; j < N; ++j)
+			A(i, j) = spring * S[i] * S[j] / std::sqrt(axial[i].modal_mass * axial[j].modal_mass) + (i == j ? axial[i].omega * axial[i].omega : 0.0);
+	linalg::eigen_symmetric(A, w2, V);
+	for (std::size_t n = 0; n < N; ++n) {
+		Mode md{ 0, std::sqrt(w2[n]), 0.0, {}, {} };
+		std::array<double, 2> r{};  // sqrt(resistance / mass) of each head, signed by the volume it pushes out
+		for (std::size_t i = 0; i < N; ++i) {
+			const std::size_t h = of[i];
+			md.head[h].push_back({ axial[i].j, V(i, n) / std::sqrt(axial[i].modal_mass) });
+			md.share[h] += V(i, n) * V(i, n);
+			r[h] += V(i, n) * std::copysign(std::sqrt(2.0 * axial[i].decay_rate), S[i]);
+		}
+		// two sources `depth` apart: their mutual resistance is sin(kd) / kd of their own
+		const double kd = md.omega / air.get_c() * depth, across = std::sin(kd) / kd;
+		md.radiation = 0.5 * (1.0 - 0.5 * acoustics::bend_round(a, md.omega, air)) * (r[0] * r[0] + r[1] * r[1] + 2.0 * across * r[0] * r[1]);
+		list.push_back(std::move(md));
+	}
+	for (std::size_t h = 0; h < (both ? 2u : 1u); ++h)
+		for (const auto& l : own[h]) if (l.m > 0) {
+			Mode md{ l.m, l.omega, (1.0 - 0.5 * acoustics::bend_round(a, l.omega, air)) * l.decay_rate, {}, {} };
+			md.head[h].push_back({ l.j, 1.0 / std::sqrt(l.modal_mass) });
+			md.share[h] = 1.0;
+			list.push_back(std::move(md));
+		}
+}
+
+double TwoHeads::deflection(std::size_t n, std::size_t h, double r) const {
+	const double x = r / struck.get_radius();
+	if (x > 1.0) return 0.0;
+	double y = 0.0;
+	for (const auto& [j, c] : list[n].head[h]) y += c * bessel(double(list[n].m), j * x);
+	return y;
+}
+
+double TwoHeads::ring_motion(std::size_t n, double r0, double r1) const {
+	const double a = struck.get_radius();
+	const int points = 6;
+	double sum = 0.0;
+	for (std::size_t h = 0; h < 2; ++h)
+		for (int k = 0; k < points; ++k) {
+			const double y = deflection(n, h, r0 + (r1 - r0) * k / (points - 1));
+			sum += y * y / points * (list[n].m == 0 ? 1.0 : 0.5) * PI * a * a * head(h).get_sigma();
+		}
+	return sum;
+}
+
+TwoHeads tuned_heads(double radius, double depth, double sigma_struck, double sigma_other, double tension_ratio,
+                     double omega, const Air& air, double j_max, bool both) {
+	if (!(tension_ratio > 0.0) || !(omega > 0.0)) throw std::invalid_argument("membranes::tuned_heads: need tension_ratio, omega > 0");
+	auto build = [&](double T, double j, bool all) {
+		const double Tr = std::min(T * tension_ratio, sigma_other * 250.0 * 250.0);
+		return TwoHeads(CircularMembrane(radius, T, sigma_struck), CircularMembrane(radius, Tr, sigma_other), depth, air, j, all);
+	};
+	// Tuned with the first few modes, then once more against all of them. The frequency goes nearly as the square root
+	// of the tension, so scaling the tension by (wanted / found)^2 converges in a few steps.
+	double T = 2.0 * sigma_struck * std::pow(omega * radius / 2.405, 2), aim = omega;
+	for (int pass = 0; pass < 2; ++pass) {
+		for (int step = 0; step < 30; ++step) {
+			const double found = build(T, 9.0, false).modes()[0].omega;
+			if (std::abs(found / aim - 1.0) < 1e-7) break;
+			T *= (aim / found) * (aim / found);
+		}
+		if (pass == 0) aim *= omega / build(T, j_max, false).modes()[0].omega;
+	}
+	return build(T, j_max, both);
+}
+
+ModalModel modal_model(const TwoHeads& heads, double eta) {
+	if (!(eta >= 0.0)) throw std::invalid_argument("membranes::modal_model: loss factor must be >= 0");
+	std::vector<double> w, al, mass;
+	for (const auto& md : heads.modes()) {
+		w.push_back(md.omega);
+		al.push_back(md.radiation + 0.5 * eta * md.omega);
+		mass.push_back(1.0);
+	}
+	return ModalModel(std::move(w), std::move(al), std::move(mass), [heads](std::size_t n, const Point& p) {
+		return heads.deflection(n, p.z > 0.5 ? 1 : 0, std::hypot(p.x, p.y)) * std::cos(double(heads.modes()[n].m) * std::atan2(p.y, p.x));
+	});
+}
+
+HeadsRadiator::HeadsRadiator(TwoHeads h, Air air_, bool close_) : heads(std::move(h)), air(air_), close(close_) {}
+
+// J_m(j r / a) cos(m theta) moving outward at 1 m/s, far off at distance d and angle psi from the axis:
+//     p = j w rho e^{-j k d} / d  j^m cos(m theta) h(k sin psi),   h its Hankel transform (Lommel's integral).
+// The phase is that of the straight way from the drum's middle, plus the way along the shell for the far head.
+void HeadsRadiator::field(std::size_t n, double w, const Point& x, acoustics::Complex& p, std::array<acoustics::Complex, 3>& grad) const {
+	const auto& md = heads.modes()[n];
+	const double a = heads.head(0).get_radius(), k = w / air.get_c();
+	const std::size_t near = x.z > 0.0 ? 0 : 1;
+	const double dz = std::abs(x.z) - 0.5 * heads.depth(), side = std::hypot(x.x, x.y), d = std::hypot(side, dz);
+	const double R = std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z), kap = k * side / d;
+	const std::complex<double> turn[4] = { 1.0, { 0, 1 }, -1.0, { 0, -1 } };
+	const std::complex<double> front = std::complex<double>(0.0, w * air.get_rho() / d) * turn[md.m % 4] * std::cos(double(md.m) * std::atan2(x.y, x.x)) * std::polar(1.0, -k * R);
+	const double bk = bessel(double(md.m), kap * a), q = acoustics::bend_round(a, w, air);
+	p = 0.0;
+	for (std::size_t h = 0; h < 2; ++h) {
+		double sum = 0.0;
+		for (const auto& [j, c] : md.head[h]) {
+			const double al = j / a, J1 = bessel(double(md.m) + 1.0, j), diff = al * al - kap * kap;
+			sum += c * (std::abs(diff) < 1e-6 * al * al ? 0.5 * a * a * J1 * J1 : a * al * J1 * bk / diff);
+		}
+		if (h == 0) sum = -sum;  // motion toward the other head is inward for the struck one
+		if (h == near) p += (close ? 1.0 : 1.0 - 0.5 * q) * sum * front;
+		else p += (close ? 0.1 : 0.5) * q * sum * front * std::polar(1.0, -k * heads.depth());
+	}
+	const std::complex<double> g = std::complex<double>(0.0, -k / R) * p;
+	grad = { g * x.x, g * x.y, g * x.z };
+}
+
+double stretch_per_joule(const CircularMembrane& head, double Y, double nu, double density) {
+	if (!(Y > 0.0) || !(nu >= 0.0 && nu < 1.0) || !(density > 0.0)) throw std::invalid_argument("membranes::stretch_per_joule: need Y, density > 0 and 0 <= nu < 1");
+	const double T = head.get_tension(), a = head.get_radius();
+	return Y * head.get_sigma() / density / (4.0 * (1.0 - nu) * T * T * PI * a * a);
 }
 
 } // namespace audphys::membranes

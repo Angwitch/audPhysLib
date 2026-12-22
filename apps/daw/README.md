@@ -1,11 +1,11 @@
 # audPhys Studio (example application)
 
-A small DAW whose instruments are physical models built with audPhysLib. The demo song is the opening of
+A small DAW whose instruments are physical models built with audPhysLib. The song it opens with is the opening of
 Schubert's String Quartet No. 14 in D minor, "Death and the Maiden" (see "The demo" below). The library
 is compiled to WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
 
 ```
-engine/instruments.hpp/.cpp   the ten instrument designs (application code: which parts, how joined,
+engine/instruments.hpp/.cpp   the fourteen instrument designs (application code: which parts, how joined,
                               how played, how heard), their playing and construction controls, render()
 engine/generate_tables.cpp    native design program: marimba bar tuning, timpani tensions and microphone
                               fields, the guitar top's finite-element modes -> tables.cpp
@@ -44,6 +44,27 @@ The loudness range is narrower than a real quartet's: about 10 dB from pianissim
 players span 20 dB or more. The bowed strings get louder only by bowing faster; players also move the bow
 toward the bridge to play louder, which the model does not do yet.
 
+## What runs on the library
+
+Every sample of every instrument comes from audPhysLib: the page only plays the results. The Instrument tab lists the
+library parts each design uses ("audPhysLib parts"), linked to their headers. The rule: general rules and solutions
+of acoustics belong in the library; the instruments, which are particular choices, live here. So
+`engine/instruments.cpp` holds sizes, materials, how a thing is struck, damped and heard, and how the parts are put
+together. The page (`web/daw.js`) still has two pieces of acoustics of its own: the materials' absorption coefficients,
+and Eyring's formula for the reverberation chart, which redraws while a wall is dragged.
+
+## The drum set demo
+
+File > **Demo: drum set**: sixteen bars at 104 beats a minute written for it, one track per piece (bass drum,
+snare, hi-hat, rack toms, floor tom, ride, crash), standing as a right-handed drummer has them, seen from the
+front, in the recording studio. The parts are the text grids of `DRUM_PARTS` in `web/daw.js`: a line is a bar, a
+character a sixteenth.
+
+The hi-hat is opened and closed in two places. In the piano roll, select a stroke and press **Closed** or **Open**
+(an opened stroke lasts until the next one, when the foot closes it; the rows are the other positions: loose,
+pedal, half open). In the Instrument tab the **Foot** switch holds the whole track closed, or open and ringing, or
+leaves it to the notes ("By key"); the five pads below it, or the keys A S D F G, play each position.
+
 ## Desktop version
 
 `desktop/` builds `audphys_studio` (`audphys_studio.exe` on Windows): the studio in its own window, rendering
@@ -55,7 +76,7 @@ Build steps: desktop/README.md.
 
 The File menu (top left, beside the project's name; a dot after the name means unsaved changes):
 
-- **New project**, **Open…**, **Open the demo**, **Save**, **Save as…** (Ctrl+N, Ctrl+O, Ctrl+S,
+- **New project**, **Open…**, the two demos, **Save**, **Save as…** (Ctrl+N, Ctrl+O, Ctrl+S,
   Ctrl+Shift+S). A project file (`.audphys`) is JSON: the song (tracks, clips, notes and their lines,
   mixer, stage and room) and the custom instruments it uses, so it opens on another computer with
   them. Opening one adds its custom instruments to your list.
@@ -168,6 +189,10 @@ instrument maker would, so every note still sounds at its pitch:
 | Glockenspiel | bar metal (steel / aluminium / brass), thickness, width | root search on length, per note and build |
 | Timpani | drum size, kettle volume, head weight | the drum is designed in the browser: tension root search over the air-loaded modes, then each mode's sound at the microphones (a few seconds per note, the first time) |
 | Cymbal | alloy (two bronzes, brass), edge thickness, bow height, hammering | nothing to tune: the key chooses the size, 22 to 8 inches |
+| Bass drum | diameter, depth, front head tension | the head's tension is solved for the note: the lowest mode of the two heads joined by the air inside |
+| Snare | diameter, depth, bottom head tension | the same, with the wires off (their weight lowers it by about a semitone) |
+| Toms | drum size, depth, bottom head tension | the same; lower keys are bigger drums |
+| Hi-hat | alloy, diameter, edge thickness | nothing to tune: the key is what the foot does |
 | Clarinet | bore radius, reed strength | bore length solved, then two secant steps on the frequency actually played |
 | Violin, viola, cello | string tension, string length, body size | string mass chosen for the open pitch, then each note is bowed once, measured and corrected (a player's intonation: a bowed string sounds a little flat, most on low strings); body size moves every body resonance by 1/size |
 
@@ -194,12 +219,24 @@ instrument sends its sound out in its own pattern (`daw::radiation`, built from 
 | Marimba, glockenspiel | bare bars moving up and down | dipole: loud above and below, silent edge-on (no resonators modelled) |
 | Timpani | head facing the ceiling, 36 cm | higher partials go up rather than sideways |
 | Cymbal | a thin plate open on both faces, its top tilted 25° toward the listener | dipole: loud above and below, quiet edge-on |
+| Bass drum | front head, 28 cm, facing forward | omni in the bass, the click forward |
+| Snare, toms | top head, 18 and 16 cm, tilted | omni low down, the attack mostly upward |
+| Hi-hat | two thin plates lying flat | dipole: loud above and below, quiet edge-on |
 | Clarinet | open end of the 7.5 mm bore, pointing down and forward | nearly omni (no bell) |
 | Violin | top plate, 9 cm, facing up and forward | omni low down, up and forward above ~2 kHz |
 
 The cymbal is linear: it rings and shimmers like a light or medium stroke. The swelling crash of a hard one,
 where big vibrations pass energy to higher modes, is not modelled. Its losses and hammering are chosen by
-judgement, not measured. In a MIDI export it goes to the percussion channel (ride 51, splash 55).
+judgement, not measured. In a MIDI export it goes to the percussion channel (ride 51, crash 49, splash 55, by size), as do the drums and the hi-hat (36, 38, 41-50, 42-46).
+
+The drums leave out the shell's own vibration, sideways modes of the air inside, and any hole in the front head;
+a very tight bottom head is held where its waves stay slower than sound. The bass drum's muffling is a lossy
+pillow touching the heads from 0.7 to 0.95 of the radius, so it damps each mode by its motion there, and more the higher its pitch: the lowest
+hardly moves near the rim and keeps ringing, the overtones die in a few hundredths of a second. The bass drum has a **Preset** menu (Clean boom, the default, and seven others); a preset
+sets every control and moves the track's notes to the key it was made for, since the key is the tuning. Drop time slows
+the fall of the pitch beyond what a real head does. Its microphones are
+close to the heads (the other drums' are at 1 m), where the lowest note is not cancelled by the other head. Muffling, stick and beater stiffness,
+the snare wires (sixteen small masses) and the hi-hat's rim contacts and felts are chosen by judgement.
 
 Patterns act in four bands (below 500 Hz, 500 Hz-2 kHz, 2-8 kHz, above), joined by complementary
 linear-phase filters. Each reflection leaves the mirror image of the player, so turning a player toward a
@@ -216,6 +253,9 @@ wall sends its bright sound to the microphone by way of that wall. The floor pla
 | Glockenspiel, G5-C8 | metal bars, exact free-free Timoshenko modes | root search on length |
 | Timpani, D2-A3 | air-loaded heads (both faces) with a kettle air spring; overhead microphones | root search on tension: the (1,1) mode is the note |
 | Cymbal, 22 to 8 in (keys C3-F4) | a bronze shell with a bow and a bell (`fem::round_modes`, several hundred modes to 14 kHz), hammering as a mixing of neighbouring modes; two microphones | unpitched: one shell, solved once, scaled to each key's size |
+| Bass drum, E1-G2; toms, C2-G3 | two air-loaded heads joined by the air in the shell (`membranes::TwoHeads`); a beater or stick that bounces by itself (`Hammer`); pitch falls as the head's stretching does (`Instrument::retune`); a microphone on each side | scaling the tension until the lowest mode is the note |
+| Snare, C3-D4 | the same with a 3 mil bottom head and wires that lose contact and slap back (`Rattle`) | as above, wires off |
+| Hi-hat, keys F#2-A#2: closed, loose, pedal, half open, open | two of the cymbal's shells, pushing on each other at the rims wherever they touch (`Instrument::add_contact`); the foot closes an open one when the note ends | unpitched |
 | Clarinet, D3-C6 | quasi-static reed on a cylindrical bore (impedance peaks as modes); microphone at 1 m | bore length per note, then two secant steps on the frequency actually played |
 | Violin, G3-A6 | bowed strings (stick-slip friction) driving a body of measured-mobility resonances | string choice and fingered length, then measured intonation |
 | Viola, C3-D6 | the violin's physics on a 380 mm length, strings C G D A, a body 17% larger | as the violin |
@@ -225,7 +265,8 @@ wall sends its bright sound to the microphone by way of that wall. The floor pla
 `verification/report_builds.txt` (the earlier `report_step8.txt` is the Step 8 record): within 0.2 cents
 for piano, marimba, glockenspiel, timpani and clarinet, 1.5 cents for violin and viola, 2.5 cents for the
 cello's lowest notes, and 0.7 cents for every note of the guitar; slides on the pitch line land within
-0.7 cents. (Step 8's guitar tuned only the open strings, which left some fretted notes, B2 on the A
+0.7 cents. Hard strokes on the bass drum and toms start sharp and settle on
+the note. (Step 8's guitar tuned only the open strings, which left some fretted notes, B2 on the A
 string worst, up to 60 cents sharp; each note is now tuned on its own.)
 
 ## Build

@@ -8,7 +8,9 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const noteName = (p) => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 const isBlack = (p) => [1, 3, 6, 8, 10].includes(p % 12);
-const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a', cymbal: '#b9c2cc' };
+const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a', cymbal: '#b9c2cc', kick: '#c0503c', snare: '#e09a72', tom: '#7f8fd0', hihat: '#d6c890' };
+// Struck or plucked instruments whose sound still depends on when the note ends (dampers; the hi-hat's foot)
+const STOPS = ['piano', 'guitar', 'hihat'];
 const BPB = 4;  // beats per bar
 const SONG_KEY = 'audphys-studio-song-v2';  // v2: the string quartet demo (older saved songs are left alone)
 // Where the song and custom instruments are kept: the browser's storage, or, in the desktop program, files
@@ -89,6 +91,75 @@ function demoSong() {
   tracks.forEach((t) => { t.facing = faceMic(stage, t.pos); });
   return { tempo: S.tempo, bars: S.bars + 1, loop: [0, S.bars], stage, tracks };
 }
+// ================================================================================================
+// Drum set demo: sixteen bars written for it, one track per piece of the kit, standing as a right-handed
+// drummer has them, seen from the front, in the recording studio. Each line below is one bar of sixteenths:
+// a digit is a stroke, its loudness (1 = 0.1 .. 9 = 0.95); for the toms and the hi-hat, letters name the
+// drum or the foot, and capitals are the louder strokes.
+// ================================================================================================
+const DRUMS_NAME = 'Drum set (demo)';
+const DRUM_PARTS = [
+  { name: 'Bass drum', inst: 'kick', vol: -12, pan: 0, at: [4.5, 3.0], key: 32, bars: [
+    '8...............', '8.........6.....', '8.......8.6.....', '8.......8.68....',
+    '8.....6.8.......', '8..6..6.8.......', '8.....6.8..6....', '8..6..6.8.......',
+    '8.....6.8.6.....', '8..6..6.8.6.....', '8.....6.8.6.....', '8..6....8.......',
+    '8.8...6...8.6...', '8.8...6...8.6...', '8.......8.......', '9...............'] },
+  { name: 'Snare', inst: 'snare', vol: 2, pan: 0.1, at: [5.25, 2.3], key: 55, bars: [
+    '................', '................', '............1.2.', '........2.3.4567',
+    '....8.......8...', '....8..1.1..8...', '....8.......8..1', '....8..1.1..8.45',
+    '....8..1.1..8...', '....8..1.1..8..1', '....8..1.1..8...', '....8...8.....66',
+    '....8..1....8.1.', '....8..1....8.1.', '8.66............', '9...............'] },
+  // c closed, l loose, p pedal, h half open, o open (it closes on the next letter)
+  { name: 'Hi-hat', inst: 'hihat', vol: 4, pan: 0.35, at: [6.35, 2.5], hat: true, bars: [
+    'C.c.C.c.C.c.C.c.', 'C.c.C.c.C.c.C.o.', 'C.c.C.c.C.c.C.c.', 'C.c.C.c.........',
+    '..c.C.c.C.c.C.c.', 'C.c.C.c.C.c.C.O.', 'C.c.C.c.C.c.C.cc', 'C.c.C.c.C.O.p...',
+    '....p.......p...', '....p.......p...', '....p.......p...', '....p.......p...',
+    'L.L.L.L.L.L.L.L.', 'L.L.L.L.L.L.H...', '....p.......p...', 'p...............'] },
+  { name: 'Rack toms', inst: 'tom', vol: 1, pan: -0.05, at: [3.85, 1.85], tom: { h: 50, m: 46 }, bars: [
+    '................', '................', '................', '................',
+    '................', '................', '................', '................',
+    '................', '................', '................', 'H.hhM.mm........',
+    '................', '................', '....H.hhM.mm....', '................'] },
+  { name: 'Floor tom', inst: 'tom', vol: -2, pan: -0.3, at: [3.1, 2.9], tom: { f: 40 }, bars: [
+    '................', '................', '................', '................',
+    '................', '................', '................', '................',
+    '................', '................', '................', '........F.ff....',
+    '..f...f...f...f.', '..f...f...f.F.ff', '............F.fF', '................'] },
+  { name: 'Ride', inst: 'cymbal', vol: 4, pan: -0.45, at: [2.35, 2.0], key: 50, bars: [
+    '................', '................', '................', '................',
+    '................', '................', '................', '................',
+    '..5.7.5.7.5.7.5.', '7.5.7.5.7.5.7.5.', '7.5.7.5.7.5.7.5.', '................',
+    '................', '................', '................', '................'] },
+  { name: 'Crash', inst: 'cymbal', vol: 6, pan: 0.3, at: [5.65, 1.2], key: 54, params: { 0: 0.6, 1: 0.95 }, bars: [
+    '................', '................', '................', '................',
+    '9...............', '................', '................', '................',
+    '9...............', '................', '................', '................',
+    '9...............', '................', '................', '9...............'] },
+];
+function drumSong() {
+  const stage = { on: true, room: presetRoom('studio'), mic: { x: 4.5, y: 5.2, facing: -Math.PI / 2, kind: 0, gain: 10 } };
+  const SECTIONS = [[0, 4, 'Build'], [4, 4, 'Groove'], [8, 4, 'Ride'], [12, 4, 'Toms']], FOOT = { c: 42, l: 43, p: 44, h: 45, o: 46 };
+  const tracks = DRUM_PARTS.map((P) => {
+    const clips = [];
+    for (const [bar, len, name] of SECTIONS) {
+      const line = P.bars.slice(bar, bar + len).join(''), notes = [];
+      [...line].forEach((ch, i) => {
+        if (ch === '.') return;
+        const low = ch.toLowerCase(), loud = ch !== low, digit = '123456789'.includes(ch);
+        const p = P.hat ? FOOT[low] : P.tom ? P.tom[low] : P.key;
+        const v = digit ? (+ch === 9 ? 0.95 : +ch / 10) : P.hat ? (low === 'p' ? 0.6 : loud ? 0.7 : 0.45) : loud ? 0.85 : 0.65;
+        let d = 0.25;  // an open hi-hat sounds until the next stroke on it
+        if (P.hat && (low === 'o' || low === 'h')) { let k = i + 1; while (k < line.length && line[k] === '.') k++; d = (k - i) / 4; }
+        notes.push(N(p, i / 4, d, v));
+      });
+      if (notes.length) clips.push({ id: uid++, bar, len, name, notes });
+    }
+    const pos = { x: P.at[0], y: P.at[1] };
+    return { id: uid++, name: P.name, inst: P.inst, vol: P.vol, pan: P.pan, mute: false, solo: false, params: defaults(P.inst).map((v, k) => (P.params && k in P.params ? P.params[k] : v)), pos, facing: faceMic(stage, pos), clips };
+  });
+  return { tempo: 104, bars: 18, loop: [0, 17], stage, tracks };
+}
+
 // ---- The room: a box whose six surfaces are each made of a material. A material absorbs a fraction of
 // the sound energy that hits it, different at each octave (125, 250, 500, 1000, 2000, 4000 Hz): typical
 // published coefficients (Kinsler, Fundamentals of Acoustics, and standard tables). Hard surfaces reflect
@@ -235,7 +306,7 @@ const engine = {
       postMessage: (m) => setTimeout(() => {
         try {
           if (m.type === 'render') {
-            new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+            new Float64Array(mem.buffer, ex.daw_params(), 12).set(Array.from({ length: 12 }, (_, k) => m.params[k] ?? 0));
             const at = ex.daw_curve(m.curve.length);  // first: it may move the memory
             new Float64Array(mem.buffer, at, m.curve.length).set(m.curve);
             const f = ex.daw_render(m.inst, m.note, m.vel, m.hold);
@@ -317,6 +388,14 @@ const engine = {
     this.pump();
     return k;
   },
+  // Another song is opening: drop the notes still waiting that nothing has asked to hear
+  forget() {
+    this.queue = this.queue.filter((j) => {
+      if (j.msg.type !== 'render' || (this.pending.get(j.key) || []).length) return true;
+      this.pending.delete(j.key);
+      return false;
+    });
+  },
   // tag: a newer request with the same tag replaces one still waiting (the stage's rooms while dragging)
   room(spec, cb, tag) {
     if (tag) this.queue = this.queue.filter((j) => j.tag !== tag);
@@ -377,7 +456,7 @@ function specFor(track, note) {
   const p = fold(note.p, info);
   const vel = Math.round(clamp(note.v, 0.05, 1) * 20) / 20;
   let hold = 0;
-  if (info.sustained || track.inst === 'piano' || track.inst === 'guitar') hold = Math.max(0.0625, Math.round(note.d * spb * 16) / 16);
+  if (info.sustained || STOPS.includes(track.inst)) hold = Math.max(0.0625, Math.round(note.d * spb * 16) / 16);
   const x = info.expressive ? note.x : null;
   return { inst: track.inst, note: p, vel, hold, params: track.params, lines: x ? JSON.stringify([x.p, x.v, x.d, spb, x.sp, x.sd, (x.v || x.sp || x.sd) && note.d]) : '', get curve() { return curveOf(x, note.d, spb); } };
 }
@@ -1412,6 +1491,7 @@ function rollGeom() {
   roll.velH = Math.round(k ? clamp(r.height * 0.55, 70, 200) : clamp(r.height * 0.22, 40, 64));
   const gridH = r.height - roll.velH - barH;
   const rows = info.highest - info.lowest + 1;
+  roll.rowH = t.inst === 'hihat' ? clamp(Math.floor(gridH / rows), 13, 32) : 13;  // the hi-hat has only five rows
   if (roll.scroll == null || roll.scroll.inst !== t.inst) {
     // centre the notes in view
     const ns = c && c.notes.length ? c.notes.map((n) => n.p) : [Math.round((info.lowest + info.highest) / 2)];
@@ -1427,9 +1507,39 @@ function rollGeom() {
     yOf: (p) => (info.highest - p - roll.scroll.top) * roll.rowH, pOf: (y) => Math.floor(info.highest - roll.scroll.top - y / roll.rowH + 1),
     xOf: (b) => roll.keyW + (b - x0) * pxb, bOf: (x) => (x - roll.keyW) / pxb + x0 };
 }
+// ---- Hi-hat: the selected stroke is closed or open (the keys' names stand on the piano roll's keyboard). An
+// opened one lasts until the next stroke on the hi-hat, at most a bar, since the foot closes it when it ends.
+const HAT_KEYS = { 42: 'Closed', 43: 'Loose', 44: 'Pedal', 45: 'Half', 46: 'Open' };
+const HAT_FOOT = 7;  // the Foot switch among the hi-hat's controls: 0 by key, 1 closed, 2 open
+function hatTools() {
+  const t = track(), box = $('#hat-tools'), c = clipOf();
+  box.hidden = t.inst !== 'hihat';
+  if (box.hidden) return;
+  const n = c && c.notes.includes(roll.sel) ? roll.sel : null, foot = Math.round(t.params[HAT_FOOT] || 0);
+  for (const b of box.querySelectorAll('.segb')) {
+    b.disabled = !n || foot > 0;
+    b.classList.toggle('on', foot > 0 ? +b.dataset.hat === (foot === 1 ? 42 : 46) : !!n && n.p === +b.dataset.hat);
+    b.title = foot > 0 ? 'The Foot switch in the Instrument tab holds the whole track; set it to "By key" to choose stroke by stroke'
+      : n ? `Make this stroke ${b.textContent.toLowerCase()}` : 'Select a stroke in the grid first';
+  }
+}
+function setHat(p) {
+  const c = clipOf(), n = roll.sel;
+  if (!c || !c.notes.includes(n) || n.p === p) return;
+  n.p = p;
+  if (p === 46) {
+    const next = Math.min(c.len * BPB, n.s + BPB, ...c.notes.filter((m) => m.s > n.s + 1e-6).map((m) => m.s));
+    n.d = Math.max(n.d, next - n.s);
+  } else n.d = Math.min(n.d, 0.25);
+  drawRoll(); renderArrange(); changed();
+  audition(p, n.v, true);
+}
+for (const b of document.querySelectorAll('#hat-tools .segb')) b.onclick = () => setHat(+b.dataset.hat);
+
 function drawRoll() {
   if (!engine.cat || !track()) return;
   rollMode();
+  hatTools();
   const cv = roll.cv, dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
   if (!r.width) return;
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
@@ -1466,7 +1576,7 @@ function drawRoll() {
     const x = G.xOf(n.s), w = Math.max(3, n.d * G.pxb - 1);
     g.fillStyle = col; g.globalAlpha = 0.45 + 0.55 * n.v; g.fillRect(x, y + 1, w, roll.rowH - 2); g.globalAlpha = 1;
     g.strokeStyle = n === roll.sel ? '#ffd24a' : '#000a'; g.lineWidth = n === roll.sel ? 2 : 1; g.strokeRect(x + 0.5, y + 1.5, w - 1, roll.rowH - 3);
-    if (w > 26 && roll.rowH >= 12) { g.fillStyle = '#0b0b0cdd'; g.font = '10px Tahoma, sans-serif'; g.fillText(noteName(n.p), x + 3, y + roll.rowH - 3); }
+    if (w > 26 && roll.rowH >= 12) { g.fillStyle = '#0b0b0cdd'; g.font = '10px Tahoma, sans-serif'; g.fillText(G.t.inst === 'hihat' ? HAT_KEYS[n.p] || '' : noteName(n.p), x + 3, y + roll.rowH - 3); }
   }
   // pitch lines over the notes, vibrato included
   const mode = rollMode(), spb = 60 / song.tempo;
@@ -1495,6 +1605,7 @@ function drawRoll() {
     const y = G.yOf(p); if (y > G.gridH || y < -roll.rowH) continue;
     g.fillStyle = isBlack(p) ? '#202124' : '#e9ebee'; g.fillRect(0, y, roll.keyW - 2, roll.rowH - 1);
     if (p % 12 === 0) { g.fillStyle = '#333'; g.font = '10px Tahoma, sans-serif'; g.fillText(noteName(p), roll.keyW - 26, y + roll.rowH - 3); }
+    if (G.t.inst === 'hihat') { g.fillStyle = isBlack(p) ? '#e9ebee' : '#222'; g.font = '11px Tahoma, sans-serif'; g.fillText(HAT_KEYS[p], 6, y + roll.rowH / 2 + 4); }
   }
   g.fillStyle = '#000'; g.fillRect(roll.keyW - 2, 0, 2, G.gridH);
   // velocity lane
@@ -1761,7 +1872,7 @@ function audition(p, vel = 0.75, short = false) {
   const info = engine.byId[t.inst];
   p = clamp(p, info.lowest, info.highest);
   const spec = { inst: t.inst, note: p, vel: Math.round(vel * 20) / 20, hold: short ? 0.3 : (info.sustained ? 2.5 : 1.5), params: t.params, lines: '', curve: [0, 0] };
-  if (!info.sustained && !['piano', 'guitar'].includes(t.inst)) spec.hold = 0;
+  if (!info.sustained && !STOPS.includes(t.inst)) spec.hold = 0;
   const key = `${p}`;
   const start = performance.now();
   engine.request(spec, -1e9, (item) => {
@@ -1769,14 +1880,14 @@ function audition(p, vel = 0.75, short = false) {
     const v = startVoice(item, t, ctx.currentTime + 0.005);
     const h = held.get(key);
     if (h && h.waiting) h.voice = v;
-    else if (!short && (info.sustained || ['piano', 'guitar'].includes(t.inst))) release(v, t.inst);  // key already up
+    else if (!short && (info.sustained || STOPS.includes(t.inst))) release(v, t.inst);  // key already up
     if (performance.now() - start > 30) status(`${engine.byId[t.inst].name} ${noteName(p)} computed in ${Math.round(performance.now() - start)} ms`);
   });
   held.set(key, { waiting: !short, voice: null });
 }
 function release(v, inst) {
   if (!v) return;
-  const tau = inst === 'piano' ? 0.08 : inst === 'guitar' ? 0.06 : inst === 'clarinet' || inst === 'violin' ? 0.04 : 10;
+  const tau = inst === 'piano' ? 0.08 : inst === 'guitar' ? 0.06 : inst === 'hihat' ? 0.05 : inst === 'clarinet' || inst === 'violin' ? 0.04 : 10;
   if (tau < 5) { v.g.gain.setTargetAtTime(0, ctx.currentTime, tau); v.src.stop(ctx.currentTime + 8 * tau); }
 }
 function keyUp(p) {
@@ -1810,9 +1921,27 @@ function fmtParam(p, v) {
   if (p.unit === 'eta') return v.toExponential(1);
   if (p.unit === 'x') return v.toFixed(2) + '×';
   if (p.unit === 'cents') return v.toFixed(1) + ' ct';
-  if (p.unit === 'of length' || p.unit === 'of radius') return (100 * v).toFixed(0) + '%';
+  if (p.unit.startsWith('of ')) return (100 * v).toFixed(0) + '%';
+  if (p.unit === 'in') return v.toFixed(1) + ' in';
+  if (p.unit === 'ms') return v.toFixed(0) + ' ms';
+  if (p.unit === 'N') return v.toFixed(0) + ' N';
+  if (p.unit === '1/s') return v.toFixed(0) + ' /s';
   if (p.unit === 'zeta') return v.toFixed(2);
   return (100 * (v - p.lo) / (p.hi - p.lo)).toFixed(0) + '%';
+}
+// The hi-hat is played on five pads, one for each thing the foot does
+function hatPads(t) {
+  const box = el('div', 'pads'), foot = Math.round(t.params[HAT_FOOT] || 0);
+  for (const [key, name] of Object.entries(HAT_KEYS)) {
+    const p = +key, b = el('button', 'pad', name);
+    b.disabled = foot > 0 && p !== 44 && p !== (foot === 1 ? 42 : 46);
+    if (b.disabled) b.title = 'The Foot switch holds the hi-hat ' + (foot === 1 ? 'closed' : 'open');
+    b.onpointerdown = (e) => { e.preventDefault(); b.classList.add('down'); audition(p, 0.4 + 0.6 * clamp((e.offsetY || 40) / 80, 0, 1)); };
+    const up = () => { b.classList.remove('down'); keyUp(p); };
+    b.onpointerup = up; b.onpointerleave = up;
+    box.append(b);
+  }
+  return box;
 }
 function renderDevice() {
   const t = track(), view = $('#view-device');
@@ -1823,9 +1952,12 @@ function renderDevice() {
   const rack = el('div', 'rack');
   const title = el('div', 'rack-title');
   title.append(instrumentSelect(t), el('small', null, `${t.name} · ${noteName(info.lowest)}-${noteName(info.highest)}`));
-  title.append(el('span', 'spacer'), ...saveButtons(t));
+  const parts = el('button', 'sbtn', `${(info.uses || []).length} audPhysLib parts`); parts.title = 'Which parts of the library this instrument runs on';
+  parts.onclick = () => rack.querySelector('.uses').scrollIntoView({ block: 'end' });
+  title.append(el('span', 'spacer'), parts, ...saveButtons(t));
   rack.append(title);
   rack.append(controlsOf(t));
+  if (t.inst === 'hihat') { rack.append(hatPads(t), libraryPanel(t)); dev.append(rack); view.append(dev); return; }
   // audition keyboard: two octaves inside the range
   const kb = el('div', 'kbd');
   const span = 25;
@@ -1849,7 +1981,7 @@ function renderDevice() {
   lo.onclick = () => { kbdBase = Math.max(info.lowest, kbdBase - 12); renderDevice(); };
   hi.onclick = () => { kbdBase = Math.min(info.highest - span + 1, kbdBase + 12); renderDevice(); };
   nav.append(lo, hi, el('span', 'hint', 'The keyboard plays the selected track. Taller key press = louder.'));
-  rack.append(nav);
+  rack.append(nav, libraryPanel(t));
   dev.append(rack);
   view.append(dev);
 }
@@ -1897,9 +2029,60 @@ function saveButtons(t) {
 }
 
 // The instrument's controls in two groups: how it is built, and how it is played
+// ---- Presets of an instrument: its controls, in catalogue order, and the key they were made for (the key is a
+// drum's tuning). Choosing one also moves the track's notes to that key, together.
+const PRESETS = {
+  kick: [
+    ['Clean boom', 32, [0.8, 0.1, 14, 1, 2, 24, 18, 1, 0]],
+    ['Round thud', 34, [0.7, 0.1, 25, 0.4, 1, 22, 16, 1, 0]],
+    ['Punchy drop', 31, [0.85, 0.1, 28, 1, 3, 22, 16, 1, 40]],
+    ['Tight and dry', 35, [0.85, 0.1, 100, 0.9, 1, 22, 14, 1, 0]],
+    ['Clicky modern', 33, [1, 0.05, 60, 1, 4, 22, 18, 1, 0]],
+    ['Soft felt', 33, [0.2, 0.1, 30, 0.2, 1.5, 24, 14, 1, 0]],
+    ['Open jazz', 40, [0.45, 0.25, 4, 0.35, 1, 18, 14, 1.3, 0]],
+    ['Huge and long', 31, [0.5, 0.15, 5, 0.4, 3, 26, 18, 0.8, 0]],
+  ],
+};
+// The key most of a track's notes are on (null: no notes)
+function mainKey(t) {
+  const n = new Map();
+  for (const c of t.clips) for (const q of c.notes) n.set(q.p, (n.get(q.p) || 0) + 1);
+  return n.size ? [...n].reduce((a, b) => (b[1] > a[1] ? b : a))[0] : null;
+}
+function usePreset(t, [name, key, values]) {
+  const info = engine.byId[t.inst], from = mainKey(t);
+  t.params = info.params.map((p, k) => values[k] ?? p.def);
+  if (from != null && from !== key) for (const c of t.clips) for (const q of c.notes) q.p = clamp(q.p + key - from, info.lowest, info.highest);
+  paramsChanged(t, true); refreshControls(t); renderArrange(); if (tab === 'roll') drawRoll();
+  status(`${t.name}: ${name}${from != null && from !== key ? `; its notes moved to ${noteName(key)}, the preset's tuning` : `, made for ${noteName(key)}`}. Re-rendering`);
+}
+function presetSelect(t) {
+  const row = el('div', 'preset-row'), sel = el('select', 'inst-select preset'); sel.setAttribute('aria-label', 'Preset');
+  const at = PRESETS[t.inst].findIndex(([, , v]) => engine.byId[t.inst].params.every((p, k) => Math.abs((v[k] ?? p.def) - t.params[k]) < 1e-6 * (p.hi - p.lo)));
+  const own = el('option', null, 'Your own settings'); own.value = -1; own.disabled = true; own.selected = at < 0; sel.append(own);
+  PRESETS[t.inst].forEach(([name, key], k) => { const o = el('option', null, `${name} (${noteName(key)})`); o.value = k; o.selected = k === at; sel.append(o); });
+  sel.onchange = () => usePreset(t, PRESETS[t.inst][+sel.value]);
+  row.append(el('span', null, 'Preset'), sel);
+  return row;
+}
+// Which parts of the library the instrument runs on, each linked to its header
+const LIBRARY = 'https://github.com/MementolanAngwitch/audPhysLib/blob/master/include/audphys/';
+function libraryPanel(t) {
+  const info = engine.byId[t.inst], box = el('section', 'uses');
+  const head = el('div', 'ctl-head'); head.append(el('span', null, 'Runs on audPhysLib'));
+  const list = el('div', 'uses-list');
+  for (const [header, name, what] of info.uses || []) {
+    const item = el('div', 'use'), a = el('a', null, name);
+    a.href = LIBRARY + header + '.hpp'; a.target = '_blank'; a.rel = 'noopener'; a.title = `audphys/${header}.hpp`;
+    item.append(a, el('span', null, what)); list.append(item);
+  }
+  box.append(head, list);
+  return box;
+}
 function controlsOf(t) {
   const info = engine.byId[t.inst];
   const box = el('div', 'controls');
+  if (PRESETS[t.inst]) box.append(presetSelect(t));
   const group = (title, build) => {
     const idx = info.params.map((p, k) => k).filter((k) => !!info.params[k].build === build);
     if (!idx.length) return;
@@ -1915,13 +2098,21 @@ function controlsOf(t) {
     const row = el('div', 'knobs');
     for (const k of idx) row.append(info.params[k].choices ? choiceEl(t, k) : knobEl(t, k));
     g.append(row);
-    if (build) g.append(el('p', 'ctl-note', t.inst === 'cymbal' ? 'Each key is a cymbal of another size: 22 inches at the lowest, a semitone smaller at each key.' : 'Every note is retuned for the new construction.' + (t.inst === 'timpani' ? ' A changed drum is designed in your browser: a few seconds per note the first time.' : '')));
+    if (build) g.append(el('p', 'ctl-note', BUILD_NOTE[t.inst] || 'Every note is retuned for the new construction.'));
     box.append(g);
   };
   group('Construction', true);
   group('Playing', false);
   return box;
 }
+const BUILD_NOTE = {
+  timpani: 'Every note is retuned for the new construction. A changed drum is designed in your browser: a few seconds per note the first time.',
+  cymbal: 'Each key is a cymbal of another size: 22 inches at the lowest, a semitone smaller at each key.',
+  kick: 'The key is the tuning: the head is tightened until the drum sounds that note.',
+  snare: 'The key is the tuning, with the wires off.',
+  tom: 'The key is the tuning, and lower keys are bigger drums: 16 inches at D#2, 10 at E3.',
+  hihat: 'The key is what the foot does: F#2 closed, G2 loose, G#2 pedal alone, A2 half open, A#2 open until the note ends.',
+};
 function refreshControls(t) {
   for (const id of ['#co-mods', '#view-device']) {
     const old = document.querySelector(id + ' .controls');
@@ -1956,7 +2147,9 @@ function choiceEl(t, i) {
       if (Math.round(t.params[i]) === v) return;
       t.params[i] = v;
       for (const x of seg.children) x.classList.toggle('on', x === b);
-      paramsChanged(t, true);
+      paramsChanged(t, !!p.build);
+      if (tab === 'roll') drawRoll();
+      if (t.inst === 'hihat' && tab === 'device') renderDevice();  // which pads can sound
     };
     seg.append(b);
   });
@@ -1965,10 +2158,11 @@ function choiceEl(t, i) {
 }
 let paramTimer = null;
 function paramsChanged(t, build) {
+  if (PRESETS[t.inst]) for (const row of document.querySelectorAll('.preset-row')) row.replaceWith(presetSelect(t));  // still a preset, or no longer
   clearTimeout(paramTimer);
   paramTimer = setTimeout(() => { prefetch(); renderInspector(); }, 150);
   changed(false);
-  status(build ? `${t.name}: new construction; ${t.inst === 'cymbal' ? '' : 'retuning and '}re-rendering its notes${t.inst === 'timpani' ? ' (designing the drum: a few seconds per note)' : ''}`
+  status(build ? `${t.name}: new construction; ${['cymbal', 'hihat'].includes(t.inst) ? '' : 'retuning and '}re-rendering its notes${t.inst === 'timpani' ? ' (designing the drum: a few seconds per note)' : ''}`
     : `${t.name}: playing changed; re-rendering its notes`);
 }
 
@@ -2202,7 +2396,7 @@ function stageGeom() {
   const ox = padL + Math.max(0, (r.width - padL - padR - s * S.w) / 2), oy = padT + Math.max(0, (r.height - padT - padB - s * S.d) / 2);
   return { W: r.width, H: r.height, s, ox, oy, wide, panelW, panelH, X: (x) => ox + x * s, Y: (y) => oy + y * s, x: (px) => (px - ox) / s, y: (py) => (py - oy) / s };
 }
-const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn', viola: 'Va', cello: 'Vc', cymbal: 'Cy' };
+const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn', viola: 'Va', cello: 'Vc', cymbal: 'Cy', kick: 'BD', snare: 'SD', tom: 'TT', hihat: 'HH' };
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 function lobePath(cx, cy, axis, a, R) {
@@ -2721,11 +2915,17 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'z') { octave = Math.max(24, octave - 12); status(`Keyboard octave starts at ${noteName(octave)}`); return; }
   if (e.key === 'x') { octave = Math.min(96, octave + 12); status(`Keyboard octave starts at ${noteName(octave)}`); return; }
   const i = KEYS.indexOf(e.key.toLowerCase());
-  if (i >= 0 && !e.repeat && !e.ctrlKey && !e.metaKey) { down.add(i); audition(octave + i, 0.75); }
+  if (i >= 0 && !e.repeat && !e.ctrlKey && !e.metaKey) { const p = keyPitch(i); if (p == null) return; down.add(i); audition(p, 0.75); }
 });
+// The note a computer key plays: on the hi-hat A S D F G are its five keys, closed to open
+function keyPitch(i) {
+  const info = track() && engine.byId && engine.byId[track().inst]; if (!info) return null;
+  if (info.id === 'hihat') { const k = ['a', 's', 'd', 'f', 'g'].indexOf(KEYS[i]); return k < 0 ? null : 42 + k; }
+  return clamp(octave + i, info.lowest, info.highest);
+}
 window.addEventListener('keyup', (e) => {
   const i = KEYS.indexOf(e.key.toLowerCase());
-  if (i >= 0) { down.delete(i); keyUp(octave + i); }
+  if (i >= 0) { down.delete(i); const p = keyPitch(i); if (p != null) keyUp(p); }
 });
 window.addEventListener('resize', () => { if (tab === 'roll') drawRoll(); });
 
@@ -2762,6 +2962,7 @@ function loadSong(next) {
   if (playing) pause();
   for (const b of buses.values()) { try { b.an.disconnect(); } catch (e) { /* gone */ } }
   buses.clear();
+  engine.forget();
   song = modernLines(next);
   if (!song.stage) song.stage = defaultStage();
   fixStage(song.stage);
@@ -2846,6 +3047,13 @@ function newProject() {
   project = { name: 'Untitled', path: null, handle: null, dirty: false };
   showProject(); rememberProject();
   status('New project: one piano track. Add instruments from the list.');
+}
+function openDrums() {
+  if (!unsavedOk('Open the demo')) return;
+  loadSong(drumSong());
+  project = { name: DRUMS_NAME, path: null, handle: null, dirty: false };
+  showProject(); rememberProject();
+  status('Opened the drum set demo: seven tracks, one per piece of the kit. Click a piece on the stage to change it.');
 }
 function openDemo() {
   if (!unsavedOk('Open the demo')) return;
@@ -3039,6 +3247,12 @@ async function exportStems(base) {
 // ---- MIDI: one track per song track, with the pitch lines as pitch bend (range +-12 semitones) and the
 // dynamics lines as expression (CC 11). General MIDI programs stand in for the physical instruments.
 const GM = { piano: 0, guitar: 24, marimba: 12, glock: 9, timpani: 47, clarinet: 71, violin: 40, viola: 41, cello: 42 };
+const GM_DRUM = {
+  cymbal: (p) => (p < 52 ? 51 : p < 60 ? 49 : 55),  // ride, crash, splash, by size
+  kick: () => 36, snare: () => 38,
+  tom: (p) => (p < 40 ? 41 : p < 43 ? 43 : p < 46 ? 45 : p < 48 ? 47 : p < 51 ? 48 : 50),
+  hihat: (p) => [42, 42, 44, 46, 46][clamp(p, 42, 46) - 42],
+};
 function midiBytes() {
   const PPQ = 480, out = [];
   const vlq = (n) => { const b = [n & 0x7F]; while ((n >>= 7)) b.unshift((n & 0x7F) | 0x80); return b; };
@@ -3058,7 +3272,7 @@ function midiBytes() {
     { tick: 0, order: 2, bytes: [0xFF, 0x58, 4, 4, 2, 24, 8] }]);
   const tracks = [];
   song.tracks.forEach((t, i) => {
-    const drum = t.inst === 'cymbal';  // General MIDI has cymbals only on the percussion channel: 51 ride, 55 splash
+    const drum = GM_DRUM[t.inst];  // the drum set lives on the percussion channel, where the key names the piece
     const ch = drum ? 9 : [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][i % 15];
     const ev = [], at = (beat) => Math.max(0, Math.round(beat * PPQ));
     const name = text(t.name);
@@ -3070,7 +3284,7 @@ function midiBytes() {
     const expressive = engine.byId[t.inst] && engine.byId[t.inst].expressive;
     for (const c of t.clips) for (const n of c.notes) {
       if (n.s >= c.len * BPB) continue;
-      const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = drum ? (n.p < 60 ? 51 : 55) : Math.max(0, Math.min(127, n.p));
+      const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = drum ? drum(n.p) : Math.max(0, Math.min(127, n.p));
       const vel = Math.max(1, Math.min(127, Math.round(n.v * 127)));
       const x = expressive && n.x;
       // MIDI has no sloping lines: a step every 1/64 beat (about 8 ms) where the value has changed
@@ -3117,7 +3331,8 @@ function fileMenu() {
   const sep = (label) => m.append(el('div', 'fm-sep', label || ''));
   item('New project', 'Ctrl+N', newProject);
   item('Open…', 'Ctrl+O', openProject);
-  item('Open the demo', '', openDemo);
+  item('Demo: string quartet', '', openDemo);
+  item('Demo: drum set', '', openDrums);
   sep();
   item('Save', 'Ctrl+S', () => saveProject(false));
   item('Save as…', 'Ctrl+Shift+S', () => saveProject(true));

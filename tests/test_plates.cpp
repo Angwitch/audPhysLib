@@ -151,3 +151,14 @@ TEST(rectangular_plate_static_compliance_matches_double_series) {
 		CHECK_NEAR(model.static_compliance(P, Q), ref, 1e-5);
 	}
 }
+
+// The scaling rules against plates worked out from scratch
+TEST(plate_scaling) {
+	const Plate a(420.0, 0.3, 12e9, 0.0025), b(370.0, 0.3, 7.7e9, 0.003);
+	const RectangularPlate pa(a, 0.4, 0.3), pb(b, 0.4, 0.3);
+	CHECK_NEAR(pb.frequency(2, 1) / pa.frequency(2, 1), frequency_ratio(a, b), 1e-12);
+	const auto ma = modal_model(pa, pa.frequency(3, 3), 0.0), mb = modal_model(pb, pb.frequency(3, 3), 0.0);
+	CHECK_NEAR(mb.modal_mass(0) / ma.modal_mass(0), mass_ratio(a, b), 1e-12);
+	const Point p{ 0.1, 0.1 }, q{ 0.25, 0.2 };
+	CHECK_NEAR(mb.static_compliance(p, q) / ma.static_compliance(p, q), compliance_ratio(a, b), 1e-9);
+}

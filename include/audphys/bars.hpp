@@ -272,4 +272,8 @@ ModalModel modal_model(const BarModes& modes, double eta);
 double static_compliance(const Bar& bar, BoundaryConditions left, BoundaryConditions right, double x, double xi);
 ModalModel modal_model(const Bar& bar, BoundaryConditions left, BoundaryConditions right, double omega_max, double eta);
 
+// A bar of another material with every length multiplied by this factor, sqrt((E / rho) / (E / rho)_from), keeps every
+// frequency, overtones included (Timoshenko's shear too, when E / G is the same). An undercut or tapered bar likewise.
+double same_pitch_scale(double E_from, double rho_from, double E_to, double rho_to);
+
 }

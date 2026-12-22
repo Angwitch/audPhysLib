@@ -203,6 +203,10 @@ void ModalBank::commit() {
 	if (!predicted) predict();
 	std::swap(q, qn);
 	std::swap(v, vn);
+	// A mode that has died away is at rest. Left alone it would shrink into subnormal numbers, which processors
+	// handle many times more slowly (a well-damped part became about 65 times slower once it had fallen silent).
+	for (std::size_t n = 0; n < q.size(); ++n)
+		if (std::abs(q[n]) + std::abs(v[n]) < 1e-150) q[n] = v[n] = 0.0;
 	std::fill(f.begin(), f.end(), 0.0);
 	predicted = false;
 }
@@ -230,6 +234,19 @@ double ModalBank::residual_compliance(std::size_t i, std::size_t j) const {
 		kept += a[n] * b[n] / (mm.modal_mass(n) * w * w);
 	}
 	return (mm.static_compliance(where[i], where[j]) - kept) / (scale * scale);  // stiffness ~ scale^2
+}
+
+std::vector<ModeTurn> uneven_turns(const std::vector<double>& omega, double unevenness, std::size_t reach, std::uint32_t seed) {
+	if (!(unevenness >= 0.0)) throw std::invalid_argument("uneven_turns: unevenness must be >= 0");
+	std::vector<ModeTurn> turns;
+	for (std::size_t i = 0; i < omega.size(); ++i)
+		for (std::size_t j = i + 1; j < omega.size() && j <= i + reach; ++j) {
+			seed = seed * 1664525u + 1013904223u;
+			const double g = 2.0 * (seed / 4294967296.0) - 1.0, wi = omega[i], wj = omega[j];
+			const double angle = 0.5 * std::atan2(2.0 * unevenness * g * wi * wj, wj * wj - wi * wi);
+			turns.push_back({ i, j, std::cos(angle), std::sin(angle) });
+		}
+	return turns;
 }
 
 } // namespace audphys

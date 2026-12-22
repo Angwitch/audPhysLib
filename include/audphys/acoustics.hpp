@@ -46,6 +46,15 @@ Complex pulsating_sphere_impedance(double a, double w, const Air& air);  // [N s
 // Exact on-axis pressure amplitude of a baffled piston moving with velocity amplitude U0, at distance r
 // (Kinsler 7.4.4): |p| = 2 rho c U0 |sin(k (sqrt(r^2 + a^2) - r) / 2)|
 double piston_axial_pressure(double a, double U0, double r, double w, const Air& air);  // U0: piston speed amplitude [m/s]
+// A thin baffled sheet of mass sigma [kg/m^2] pushed at one point, heard far off at distance r: well above its low modes
+// it answers by its mass alone, so its whole volume acceleration is F / sigma however the ripple spreads, and the pressure
+// follows the force itself, p(t) = F(t - r / c) rho / (2 pi sigma r). Returns p per newton: the click of a stick, or the
+// share of the modes left out of a modal sum.
+double point_force_pressure(double sigma, double r, const Air& air);
+// How much of its sound a disc of radius a sends round to its other side: low sound bends round the edge, high sound
+// does not. 1 / (1 + (k a)^2), a smooth stand-in for the exact diffraction. A thin plate with both faces open sounds in
+// opposite phase on its two sides, so 1 - bend_round is what is left of its baffled sound: it has no bass.
+double bend_round(double a, double w, const Air& air);
 
 // ---- Modal radiation impedance of a flat, baffled, circular mode shape W(r) cos(m theta)
 //
@@ -100,6 +109,23 @@ private:
 	Air air;
 };
 
+// A field worked out beforehand, for microphones at fixed places: sound[n][k] is mode n's at places[k]. A microphone gets
+// the nearest place's. (Slow integrals are done once, with a design.) k_freq: for a part whose modes have all moved
+// in frequency by this factor, taken as a small source, whose sound goes with its acceleration.
+class StoredField : public Radiator {
+public:
+	struct Sound { Complex p; std::array<Complex, 3> grad = {}; };
+	StoredField(std::vector<Point> places, std::vector<std::vector<Sound>> sound, Point reference = {}, double k_freq = 1.0);
+	void field(std::size_t n, double w, const Point& x, Complex& p, std::array<Complex, 3>& grad) const override;
+	Point reference() const override { return ref; }
+	std::size_t modes() const override { return sound.size(); }
+private:
+	std::vector<Point> places;
+	std::vector<std::vector<Sound>> sound;
+	Point ref;
+	double scale;
+};
+
 // A small source at `position` emitting volume velocity Q(n, w) per unit modal velocity of mode n:
 //     p = j w rho Q e^{-j k R} / (4 pi R)          (free space; twice that in a half-space)
 class PointSource : public Radiator {
@@ -128,11 +154,16 @@ struct Microphone {
 	Point axis{ 0.0, 0.0, -1.0 };
 	double pattern = 0.0;            // a, see above
 	double sensitivity = 0.012;      // [V/Pa], ~ -38 dBV/Pa: a typical small-diaphragm condenser
+	                                 // (negative: polarity reversed, as for a second one under a snare)
 	double diaphragm_hz = 20000.0;   // diaphragm resonance [Hz]
 	double diaphragm_q = 1.0;
 	double self_noise_dba = 15.0;    // equivalent noise level [dB SPL]; added as white noise
 	double max_spl = 135.0;          // clips above this (sine peak) [dB SPL]
 	unsigned seed = 1;               // noise generator seed
+	// The sound of a mode needs its acceleration, which an Instrument takes to be that of free motion. While something
+	// pushes on the part (a stick, a joint, a contact) there is also F phi / m; true adds what that sounds like. Without
+	// it a steady push is heard as a steady pressure. Off by default: the sound of earlier designs is unchanged.
+	bool hears_pushes = false;
 };
 
 // The microphone's response to a sinusoid at w, as a complex number multiplying the pressure: the

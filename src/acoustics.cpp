@@ -189,6 +189,34 @@ void PointSource::field(std::size_t n, double w, const Point& x, Complex& p, std
 
 // ---- Microphone -------------------------------------------------------------------------------
 
+double point_force_pressure(double sigma, double r, const Air& air) {
+	if (!(sigma > 0.0) || !(r > 0.0)) throw std::invalid_argument("point_force_pressure: need sigma, r > 0");
+	return air.get_rho() / (2.0 * PI * sigma * r);
+}
+
+double bend_round(double a, double w, const Air& air) {
+	const double ka = w * a / air.get_c();
+	return 1.0 / (1.0 + ka * ka);
+}
+
+StoredField::StoredField(std::vector<Point> places_, std::vector<std::vector<Sound>> sound_, Point reference, double k_freq)
+	: places(std::move(places_)), sound(std::move(sound_)), ref(reference), scale(k_freq) {
+	if (places.empty()) throw std::invalid_argument("StoredField: needs at least one place");
+	for (const auto& s : sound) if (s.size() != places.size()) throw std::invalid_argument("StoredField: every mode needs a sound at every place");
+}
+
+void StoredField::field(std::size_t n, double, const Point& x, Complex& p, std::array<Complex, 3>& grad) const {
+	std::size_t best = 0;
+	double least = 1e300;
+	for (std::size_t k = 0; k < places.size(); ++k) {
+		const double dx = x.x - places[k].x, dy = x.y - places[k].y, dz = x.z - places[k].z, d = dx * dx + dy * dy + dz * dz;
+		if (d < least) { least = d; best = k; }
+	}
+	const Sound& s = sound[n][best];
+	p = scale * s.p;
+	for (std::size_t i = 0; i < 3; ++i) grad[i] = scale * s.grad[i];
+}
+
 Complex microphone_gain(const Microphone& mic, double w, const Air& air, const Complex& p,
                         const std::array<Complex, 3>& grad) {
 	const double n = std::sqrt(mic.axis.x * mic.axis.x + mic.axis.y * mic.axis.y + mic.axis.z * mic.axis.z);

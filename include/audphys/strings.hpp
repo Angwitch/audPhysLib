@@ -18,6 +18,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <functional>
 #include <numbers>
 #include <stdexcept>
 #include "air.hpp"
@@ -130,5 +131,20 @@ double inharmonicity(const String& s, double core_radius);  // B; E is Re of the
 // Every mode up to omega_max. Losses: air (outer radius) and internal friction (Im E). The static
 // compliance includes bending, so the residual flexibility at a hammer or a joint is exact.
 ModalModel stiff_modal_model(const String& s, double core_radius, const Air& air, double omega_max);
+
+// ---- Choosing a string for a pitch ---------------------------------------------------------------
+//
+// The mass per length [kg/m] that puts the first mode of a string of length L and tension T at angular frequency w.
+double mass_for_pitch(double L, double T, double w);
+// The same for a stiff string on hinges, whose stiffness raises the first mode by sqrt(1 + B) (inharmonicity): the
+// string has to be that much heavier. With a given core (a wound string), or as a solid wire of a given density,
+// whose radius then follows from the mass.
+double stiff_mass_for_pitch(double L, double T, double w, double youngs_modulus, double core_radius);
+double solid_wire_mass_for_pitch(double L, double T, double w, double youngs_modulus, double density);
+// First mode of a string fixed at one end and resting at the other on something that gives: compliance(w) is that
+// thing's displacement per newton at w [m/N], losses left out (a soundboard: sum of phi^2 / m (w_k^2 - w^2)). The end
+// condition is tan(w L / c) = -w Z0 compliance(w); a support that yields lowers the pitch, one driven above its own
+// resonance raises it. [rad/s]
+double frequency_on_support(double L, double T, double mu, const std::function<double(double w)>& compliance);
 
 } // namespace audphys::strings

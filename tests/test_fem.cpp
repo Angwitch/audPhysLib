@@ -496,3 +496,25 @@ TEST(fem_round_shell_matches_curved_plate) {
 	CHECK(refused({ 0.03, 0.2, flat, PlateMaterial::orthotropic(12e9, 1e9, 0.3, 1e9, 420), thin }));
 	CHECK(refused({ 0.03, 0.2, flat, bronze, [](double) { return 0.0; } }));
 }
+
+// A nearly flat round shell sounds as the Rayleigh integral over its surface, done by brute force
+TEST(fem_round_far_field) {
+	const RoundShell disc{ 0.01, 0.15, [](double r) { return Point{ r, 0, 0.004 * (1.0 - r * r / 0.0225) }; }, steel, [](double) { return 0.002; } };
+	const Air air;
+	const double angle = 0.6;
+	std::size_t compared = 0;
+	for (const auto& md : round_modes(disc, 2 * PI * 3000.0)) {
+		const double k = md.omega / air.get_c(), dr = 0.14 / 400, dt = 2 * PI / 240;
+		std::complex<double> sum = 0.0;
+		for (int i = 0; i < 400; ++i)
+			for (int j = 0; j < 240; ++j) {
+				const double r = 0.01 + (i + 0.5) * dr, th = (j + 0.5) * dt;
+				sum += md.deflection(r) * std::cos(double(md.waves) * th) * std::polar(1.0, k * (r * std::sin(angle) * std::cos(th) + disc.profile(r).z * std::cos(angle))) * r * dr * dt;
+			}
+		sum *= std::complex<double>(0.0, md.omega * air.get_rho() / (2 * PI));
+		const auto p = far_field(disc, md, angle, air);
+		CHECK(std::abs(p - sum) < 2e-3 * std::abs(sum) + 1e-6);
+		++compared;
+	}
+	CHECK(compared > 5);
+}

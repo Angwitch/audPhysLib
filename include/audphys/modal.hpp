@@ -17,6 +17,7 @@
 // runs several banks together, joined by connections and driven by exciters.
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -91,6 +92,7 @@ public:
 	std::size_t add_point(const Point& p);
 	std::size_t points() const { return phi.size(); }
 	const Point& point(std::size_t i) const { return where[i]; }
+	double shape_at(std::size_t i, std::size_t n) const { return phi[i][n]; }  // phi_n at point i, as registered
 
 	double displacement(std::size_t i) const;   // y at point i now [m]
 	double velocity(std::size_t i) const;       // y' at point i now [m/s]
@@ -149,5 +151,22 @@ private:
 	std::vector<Point> where;
 	bool predicted = false;
 };
+
+// ---- Unevenness ----------------------------------------------------------------------------
+//
+// A perfectly regular part has perfectly regular modes; a hammered cymbal or a grained board does not. A small random
+// unevenness mixes modes whose frequencies lie close together, so that quiet ones borrow some sound from loud
+// ones. For two neighbours of equal modal mass, a relative unevenness e turns them into each other by the angle
+//     tan 2 angle = 2 e g w_i w_j / (w_j^2 - w_i^2),   g random in [-1, 1].
+// Turns keep the modes orthonormal and leave the frequencies as they are.
+struct ModeTurn {
+	std::size_t i, j;
+	double c, s;  // cosine and sine of the angle
+	// Turn any quantity that is linear in the mode shape (a deflection, a sound), given for modes i and j
+	template<class T> void apply(T& a, T& b) const { const T t = c * a - s * b; b = s * a + c * b; a = t; }
+};
+// The turns for modes in rising order, each with up to `reach` modes above it, to be applied in this order. The same
+// seed always gives the same part.
+std::vector<ModeTurn> uneven_turns(const std::vector<double>& omega, double unevenness, std::size_t reach = 60, std::uint32_t seed = 20);
 
 } // namespace audphys

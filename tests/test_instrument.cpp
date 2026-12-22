@@ -315,3 +315,124 @@ TEST(instrument_rejects_unknown_sites) {
 	CHECK_THROWS(inst.strike(Site{ p, 7 }, 1e-3));
 	CHECK_THROWS(inst.add<Mallet>(Site{ 5, 0 }, 0.0, 1e-3, 1e-3));
 }
+
+// ---- Contacts, loose masses, dashpots and what microphones hear of a push ----
+
+static ModalModel free_mass(double m, double soft_hz = 0.5) {  // a mass on a spring too soft to matter here
+	const double w = 2.0 * std::numbers::pi * soft_hz;
+	return ModalModel({ w }, { 0.0 }, { m }, [](std::size_t, const Point&) { return 1.0; });
+}
+
+// Two masses collide through a lossless contact: momentum is kept exactly, energy returns, and equal masses swap speeds
+TEST(instrument_contact_collision) {
+	Instrument ins(48000.0);
+	const auto a = ins.add_part(free_mass(0.1)), b = ins.add_part(free_mass(0.1));
+	const Site A = ins.at(a, {}), B = ins.at(b, {});
+	const auto c = ins.add_contact(A, B, 1e5, 0.0, 1e-3);  // a above b, 1 mm away
+	ins.strike(B, 0.1);  // b rises at 1 m/s
+	double most = 0.0;
+	for (int k = 0; k < 480; ++k) { ins.step(); most = std::max(most, ins.contact_force(c)); }
+	CHECK(most > 10.0);
+	CHECK(ins.contact_force(c) == 0.0);
+	CHECK_NEAR(ins.part(a).velocity(0), 1.0, 0.02);
+	CHECK(std::abs(ins.part(b).velocity(0)) < 0.02);
+	CHECK_NEAR(ins.part(a).velocity(0) + ins.part(b).velocity(0), 1.0, 2e-3);
+}
+
+// Surfaces pressed together at rest stay at rest, and never pull once they part
+TEST(instrument_contact_rest_and_release) {
+	Instrument ins(48000.0);
+	const auto a = ins.add_part(oscillators::modal_model(oscillators::Oscillator(0.1, 1e4, 1.0))), b = ins.add_part(oscillators::modal_model(oscillators::Oscillator(0.2, 2e4, 1.0)));
+	const auto c = ins.add_contact(ins.at(a, {}), ins.at(b, {}), 1e5, 5.0, -1e-4);
+	for (int k = 0; k < 100; ++k) ins.step();
+	CHECK_NEAR(ins.contact_force(c), 10.0, 1e-12);  // K |gap|
+	CHECK(std::abs(ins.part(a).displacement(0)) < 1e-15 && std::abs(ins.part(b).displacement(0)) < 1e-15);  // rounding only
+	ins.set_gap(c, 1.0);  // taken apart: only the steady push goes
+	ins.step();
+	CHECK(ins.contact_force(c) == 0.0);
+	CHECK(ins.part(a).velocity(0) < 0.0 && ins.part(b).velocity(0) > 0.0);  // each springs back toward the other
+	CHECK_THROWS(ins.add_contact(Site{ 9, 0 }, ins.at(b, {}), 1e5, 0.0));
+	CHECK_THROWS(ins.set_gap(3, 0.0));
+}
+
+// A loose mass resting on a still part does nothing. Once the part jumps away from it they part and slap back
+// together, without making energy, and the motion dies away
+TEST(instrument_rattle) {
+	Instrument ins(48000.0);
+	const auto p = ins.add_part(oscillators::modal_model(oscillators::Oscillator(0.01, 1.6e4, 0.2)));
+	const Site s = ins.at(p, {});
+	const Rattle& r = ins.add<Rattle>(s, 1e-3, 0.5);
+	for (int k = 0; k < 100; ++k) ins.step();
+	CHECK(ins.energy() < 1e-28);  // rounding only
+	ins.strike(s, -5e-3);  // the part pushes the mass off at 0.5 m/s, then swings back away from it
+	int apart = 0, slaps = 0;
+	double before = 1.0, most = 0.0;
+	const double E0 = ins.energy();
+	for (int k = 0; k < 48000; ++k) {
+		ins.step();
+		most = std::max(most, ins.energy());
+		const bool off = r.contact_force() == 0.5;  // no contact: only the missing preload
+		apart += off;
+		slaps += !off && before == 0.5;
+		before = r.contact_force();
+	}
+	CHECK(apart > 50 && slaps >= 3);
+	CHECK(most < 1.05 * E0 + 1e-4);  // (the preload's own work is about 0.5 N x the travel)
+	CHECK(ins.energy() < 1e-3 * E0);
+}
+
+// A dashpot R on a mass m adds R / 2m to the decay rate
+TEST(instrument_damper) {
+	Instrument ins(48000.0);
+	const auto p = ins.add_part(oscillators::modal_model(oscillators::Oscillator(0.05, 5e4, 0.0)));
+	const Site s = ins.at(p, {});
+	ins.add<Damper>(s, 1.0);
+	ins.strike(s, 0.01);
+	const double E0 = ins.energy();
+	for (int k = 0; k < 4800; ++k) ins.step();
+	CHECK_NEAR(std::log(E0 / ins.energy()) / 0.2, 1.0 / (2.0 * 0.05), 0.02);
+	CHECK_THROWS(ins.add<Damper>(s, -1.0));
+}
+
+// A steady push bends a part and then makes no sound. The free-motion formula hears it as a steady pressure;
+// Microphone::hears_pushes does not. A negative sensitivity turns the polarity.
+TEST(instrument_microphone_hears_pushes) {
+	struct Lean : Exciter { using Exciter::Exciter; double force(double, double, double, double, double, double) override { return 1.0; } };
+	auto last = [](bool pushes, double sensitivity) {
+		Instrument ins(48000.0);
+		const auto p = ins.add_part(oscillators::modal_model(oscillators::Oscillator(0.01, 4e4, 8.0)));
+		ins.set_radiator(p, std::make_shared<acoustics::PointSource>(1, [](std::size_t, double) { return acoustics::Complex(1e-2, 0.0); }, Point{}));
+		acoustics::Microphone mic;
+		mic.position = { 0.3, 0.0, 0.0 };
+		mic.self_noise_dba = -200.0;
+		mic.sensitivity = sensitivity;
+		mic.hears_pushes = pushes;
+		ins.add_microphone(mic);
+		ins.add<Lean>(ins.at(p, {}));
+		return double(ins.render(24000)[0].back());
+	};
+	const double without = last(false, 1.0), with = last(true, 1.0);
+	CHECK(std::abs(without) > 1e-4);
+	CHECK(std::abs(with) < 1e-3 * std::abs(without));
+	CHECK_NEAR(last(false, -1.0), -without, 1e-6);
+}
+
+// The threshold: a reed blown just below it dies away, just above it sounds
+TEST(instrument_reed_threshold) {
+	CHECK_NEAR(Reed::threshold(0.35, 1.0, 1e9), 1.0 / 3.0, 1e-6);  // without losses
+	CHECK_THROWS(Reed::threshold(0.2, 1.0, 1.0));
+	const double Z0 = 2e6, zeta = 0.35, PM = 6000.0, w = 2 * PI * 200.0, Q = 30.0, F = 2.0 * w * Z0 / PI;
+	// one resonance of a cylinder: Z = F j w / (w0^2 - w^2 + j w w0 / Q), its height F Q / w0
+	const double x = Reed::threshold(zeta, Z0, F * Q / w);
+	auto late = [&](double pm) {
+		Instrument ins(48000.0);
+		const auto p = ins.add_part(ModalModel({ w }, { 0.5 * w / Q }, { 1.0 / F }, [](std::size_t, const Point&) { return 1.0; }));
+		ins.add<Reed>(ins.at(p, {}), pm * PM, PM, Reed::open_area(zeta, Z0, PM));
+		ins.strike(ins.at(p, {}), 20.0 / F);  // a small push: 20 Pa
+		double top = 0.0;
+		for (int k = 0; k < 72000; ++k) { ins.step(); if (k > 67000) top = std::max(top, std::abs(ins.part(p).velocity(0))); }
+		return top;
+	};
+	CHECK(late(0.94 * x) < 1.0);
+	CHECK(late(1.06 * x) > 200.0);
+}

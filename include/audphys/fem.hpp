@@ -231,6 +231,12 @@ ModalModel modal_model(const Plate& plate, double omega_max, double eta = 0.0, b
 // partners of each, no static compliance.
 std::vector<RoundMode> round_modes(const RoundShell& shell, double omega_max);
 ModalModel modal_model(const std::vector<RoundMode>& modes, double eta = 0.0);
+// The far sound of one of them at angle `from_axis` and bearing 0 (at bearing b it is cos(n b) times this): pressure times
+// distance per unit modal velocity [Pa m / (m/s)], without the travel phase. The Rayleigh integral over the shell as if
+// in a baffle, with the shell's height in the phase; round the axis it is done exactly, 2 pi j^n J_n(k r sin a):
+//     p d = j w rho j^n  integral w(r) J_n(k r sin a) e^{j k z(r) cos a} r dr
+// Finely divided modes are nearly silent: neighbouring patches cancel.
+acoustics::Complex far_field(const RoundShell& shell, const RoundMode& mode, double from_axis, const Air& air);
 
 // Sound from a flat FEM part (not a curved Plate) lying in the plane z = origin.z, its mesh coordinates offset by origin,
 // set in an infinite rigid baffle and radiating into z > origin.z (the Rayleigh integral, evaluated

@@ -138,4 +138,40 @@ ModalModel stiff_modal_model(const String& s, double core_radius, const Air& air
 	return model;
 }
 
+// ---- Choosing a string for a pitch ---------------------------------------------------------------
+
+double mass_for_pitch(double L, double T, double w) {
+	if (!(L > 0.0) || !(T > 0.0) || !(w > 0.0)) throw std::invalid_argument("strings::mass_for_pitch: need L, T, w > 0");
+	const double c = L * w / std::numbers::pi;  // the wave speed that takes half a period to cross
+	return T / (c * c);
+}
+
+double stiff_mass_for_pitch(double L, double T, double w, double youngs_modulus, double core_radius) {
+	if (!(youngs_modulus > 0.0) || !(core_radius > 0.0)) throw std::invalid_argument("strings::stiff_mass_for_pitch: need youngs_modulus, core_radius > 0");
+	const double B = std::pow(std::numbers::pi, 3) * youngs_modulus * std::pow(core_radius, 4) / (4.0 * T * L * L);
+	return mass_for_pitch(L, T, w) * (1.0 + B);
+}
+
+double solid_wire_mass_for_pitch(double L, double T, double w, double youngs_modulus, double density) {
+	if (!(density > 0.0)) throw std::invalid_argument("strings::solid_wire_mass_for_pitch: need density > 0");
+	// a heavier wire is thicker and so stiffer: repeat until the two agree
+	double mu = mass_for_pitch(L, T, w);
+	for (int pass = 0; pass < 200; ++pass) {
+		const double next = stiff_mass_for_pitch(L, T, w, youngs_modulus, std::sqrt(mu / (density * std::numbers::pi)));
+		const bool done = std::abs(next - mu) < 1e-14 * next;
+		mu = next;
+		if (done) return mu;
+		if (!std::isfinite(mu)) break;
+	}
+	throw std::runtime_error("strings::solid_wire_mass_for_pitch: no wire of this material is that low at this length and tension");
+}
+
+double frequency_on_support(double L, double T, double mu, const std::function<double(double w)>& compliance) {
+	if (!(L > 0.0) || !(T > 0.0) || !(mu > 0.0) || !compliance) throw std::invalid_argument("strings::frequency_on_support: need L, T, mu > 0 and a compliance");
+	const double c = std::sqrt(T / mu), Z0 = std::sqrt(T * mu);
+	double w = std::numbers::pi * c / L;
+	for (int it = 0; it < 80; ++it) w = (c / L) * (std::numbers::pi - std::atan(w * Z0 * compliance(w)));
+	return w;
+}
+
 } // namespace audphys::strings

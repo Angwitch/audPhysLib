@@ -35,7 +35,7 @@ async function handle(m) {
     if (m.type === 'init') { await load(); postMessage({ type: 'ready', catalogue }); return; }
     if (m.type === 'render') {
       const t0 = performance.now();
-      new Float64Array(mem.buffer, ex.daw_params(), 8).set([...m.params, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8));
+      new Float64Array(mem.buffer, ex.daw_params(), 12).set(Array.from({ length: 12 }, (_, k) => m.params[k] ?? 0));
       const at = ex.daw_curve(m.curve.length);  // first: it may move the memory
       new Float64Array(mem.buffer, at, m.curve.length).set(m.curve);
       const frames = ex.daw_render(m.inst, m.note, m.vel, m.hold);

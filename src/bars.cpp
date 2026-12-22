@@ -432,4 +432,9 @@ ModalModel modal_model(const Bar& bar, BoundaryConditions left, BoundaryConditio
 	return modal_model(BarModes(bar, left, right, omega_max), eta);
 }
 
+double same_pitch_scale(double E_from, double rho_from, double E_to, double rho_to) {
+	if (!(E_from > 0.0) || !(rho_from > 0.0) || !(E_to > 0.0) || !(rho_to > 0.0)) throw std::invalid_argument("bars::same_pitch_scale: need E, rho > 0");
+	return std::sqrt((E_to / rho_to) / (E_from / rho_from));
+}
+
 } // namespace audphys::bars

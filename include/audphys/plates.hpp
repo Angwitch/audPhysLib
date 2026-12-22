@@ -49,6 +49,13 @@ private:
 	double h;    // thickness [m]
 };
 
+// A plate made of another material or thickness, with the same outline and edges, keeps its mode shapes. (For a grained
+// wood, when all its stiffnesses change in the same ratio; E then stands for any one of them.) Going from one to the
+// other multiplies every frequency by h sqrt(E / rho), every modal mass by rho h, and the static compliance by 1 / (E h^3).
+double frequency_ratio(const Plate& from, const Plate& to);
+double mass_ratio(const Plate& from, const Plate& to);
+double compliance_ratio(const Plate& from, const Plate& to);
+
 enum class BoundaryCondition { Free, Clamped, SimplySupported };
 
 // Circular plate of radius a. Mode (m, n): m nodal diameters, n-th root of the frequency equation

@@ -14,7 +14,7 @@
 namespace daw {
 
 constexpr double RATE = 48000.0;
-constexpr int MAX_PARAMS = 8;
+constexpr int MAX_PARAMS = 12;
 
 // A control. Playing controls come first, then construction (build = true). A choice has its options
 // separated by '|' and takes the values 0, 1, 2, ...
@@ -31,6 +31,7 @@ struct InstrumentInfo {
 	std::vector<Param> params;
 	const char* about;            // one paragraph: how it is built
 	bool pitched = true;          // false: the keys choose a size, not a pitch
+	const char* uses = "";       // the audPhysLib parts it runs on, one per line: header|name|what it does here
 };
 
 const std::vector<InstrumentInfo>& catalogue();

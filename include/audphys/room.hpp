@@ -56,6 +56,10 @@ struct Absorption {
 	std::vector<std::array<double, 6>> bands;  // per band, the surfaces in Shoebox::absorption's order
 	std::size_t band_of(double f) const;       // the band holding frequency f [Hz]
 	static Absorption flat(const Shoebox& room);
+	// From coefficients measured at the octaves 125 Hz to 4 kHz, as tables of materials give them: octaves[surface][octave].
+	// Seven bands, with edges at 250 Hz to 8 kHz: below 250 Hz the 125 Hz value, between two octaves their mean, above 4 kHz
+	// the 4 kHz value.
+	static Absorption from_octaves(const std::array<std::array<double, 6>, 6>& octaves);
 };
 // Eyring's reverberation time in each band of `walls`
 std::vector<double> eyring_t60(const Shoebox& room, const Absorption& walls, const Air& air = {});

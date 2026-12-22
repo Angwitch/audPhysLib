@@ -1,6 +1,8 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include <string>
 #include "acoustics.hpp"
@@ -145,5 +147,75 @@ struct AirLoadedMode {
 std::vector<AirLoadedMode> air_loaded_modes(const CircularMembrane& mem, const Air& air, double omega_max, double eta,
                                             double cavity_volume = 0.0, int faces = 1);
 ModalModel modal_model(const std::vector<AirLoadedMode>& modes, double radius);
+
+// ---- Two heads on one shell: a drum ----------------------------------------------------------
+//
+// A head at each end of a rigid shell of length `depth`, each carrying the air on both its faces. The air shut
+// inside joins them: it is stiff, and every (0, n) mode changes its volume,
+//     K_ij = m_i w_i^2 delta_ij + (rho c^2 / V) S_i S_j,    S_i = the volume mode i displaces, inward positive,
+// an eigenproblem over the (0, n) modes of both heads together. In the lowest one both heads move the same way and
+// carry the air between them. Modes with nodal diameters leave the volume alone and stay on their own head.
+// Radiation: low sound bends round the drum and high sound does not. A face sends 1 - q / 2 of its baffled pressure
+// to its own side and q / 2 to the other, q = 1 / (1 + (k a)^2); heads that move the same way so cancel in part in
+// the bass, in what is heard and in what the sound costs them.
+// Points: x, y on the head, z = 0 the struck head, z = 1 the other. Both count motion from the struck head toward
+// the other as positive. Only the cos partners are kept: strike on the x axis (y = 0).
+// Not included: the shell's own vibration, sideways modes of the air inside, a vent or a hole.
+class TwoHeads {
+public:
+	struct Mode {
+		std::size_t m;                      // nodal diameters
+		double omega, radiation;            // [rad/s]; decay rate by radiation [1/s]. The modal mass is 1
+		std::array<double, 2> share;        // of its energy, in each head (0 struck, 1 other)
+		std::array<std::vector<std::pair<double, double>>, 2> head;  // the shape on each: sum of c J_m(j r / a) cos(m theta)
+	};
+	// Every mode whose Bessel zeros lie below j_max, the joined (0, n) ones first, lowest first. The two heads must
+	// have the same radius. both = false leaves out the modes that belong to the other head alone: nothing moves
+	// them unless something touches that head.
+	TwoHeads(const CircularMembrane& struck, const CircularMembrane& other, double depth, const Air& air, double j_max, bool both = true);
+
+	const std::vector<Mode>& modes() const { return list; }
+	const CircularMembrane& head(std::size_t h) const { return h == 0 ? struck : other; }
+	double depth() const { return length; }
+	double deflection(std::size_t n, std::size_t head, double r) const;  // of mode n on a head, along theta = 0
+	// The kinetic energy a ring from r0 to r1 on both heads would have moving with mode n at 1 m/s, over that of 1 kg:
+	// a cushion there damps mode n in proportion to it.
+	double ring_motion(std::size_t n, double r0, double r1) const;
+
+private:
+	CircularMembrane struck, other;
+	double length;
+	std::vector<Mode> list;
+};
+
+// The same with the struck head's tension solved so that the lowest mode is at omega. tension_ratio: the other
+// head's tension over the struck one's; a thin tight head is held where its waves stay slower than sound (250 m/s),
+// beyond which the air's load has no steady value.
+TwoHeads tuned_heads(double radius, double depth, double sigma_struck, double sigma_other, double tension_ratio,
+                     double omega, const Air& air, double j_max, bool both = true);
+
+// As a part: decay rate = radiation + eta w / 2
+ModalModel modal_model(const TwoHeads& heads, double eta);
+
+// Its sound, in closed form (each mode's Hankel transform): the far field of the heads, the drum's middle at the
+// origin and the struck head facing +z. A point with z > 0 is on the struck head's side.
+// close: microphones a hand's width from a head, where there is no way round: its whole pressure, and little of the
+// other head's. (Still written as a far field, so give the distance the level should have.)
+class HeadsRadiator : public acoustics::Radiator {
+public:
+	HeadsRadiator(TwoHeads heads, Air air = {}, bool close = false);
+	void field(std::size_t n, double w, const Point& x, acoustics::Complex& p, std::array<acoustics::Complex, 3>& grad) const override;
+	Point reference() const override { return {}; }
+	std::size_t modes() const override { return heads.modes().size(); }
+private:
+	TwoHeads heads;
+	Air air;
+	bool close;
+};
+
+// Pitch drop. A deflected head is stretched; with E [J] the energy of its motion, half of it in the stretching, its
+// tension rises by dT / T = E x (Y h) / (4 (1 - nu) T^2 pi a^2) (tension even over the head: Kirchhoff, Berger). Returns
+// that factor [1/J]; the pitch goes up by sqrt(1 + factor E). Y, nu, density: the head's material (h = sigma / density).
+double stretch_per_joule(const CircularMembrane& head, double Y, double nu, double density);
 
 }

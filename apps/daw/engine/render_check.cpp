@@ -12,21 +12,8 @@
 using namespace audphys;
 
 static double pitch_near(const std::vector<float>& y, double f0, double from, double len) {
-	const std::size_t a = std::size_t(from * daw::RATE), n = std::min(y.size() - a, std::size_t(len * daw::RATE));
-	std::vector<double> x(n);
-	const auto w = fourier::window(fourier::Window::Hann, n);
-	for (std::size_t k = 0; k < n; ++k) x[k] = y[a + k] * w[k];
-	std::size_t N = 1;
-	while (N < 8 * n) N *= 2;
-	x.resize(N, 0.0);
-	const auto X = fourier::rfft(x);
-	const double df = daw::RATE / double(N);
-	std::size_t best = 0;
-	double bv = -1;
-	for (std::size_t k = std::size_t(f0 * 0.97 / df); k <= std::size_t(f0 * 1.03 / df); ++k)
-		if (std::abs(X[k]) > bv) { bv = std::abs(X[k]); best = k; }
-	const double l = std::abs(X[best - 1]), c = std::abs(X[best]), r = std::abs(X[best + 1]);
-	return (double(best) + 0.5 * (l - r) / (l - 2 * c + r)) * df;
+	const double w = 2 * std::numbers::pi * f0;
+	return signal::peak_omega(y, daw::RATE, w, std::size_t(from * daw::RATE), std::size_t(len * daw::RATE)) / (2 * std::numbers::pi);
 }
 
 int main(int argc, char** argv) {

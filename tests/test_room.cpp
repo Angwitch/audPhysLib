@@ -402,3 +402,12 @@ TEST(room_tail_is_one_diffuse_field) {
 	CHECK(corr(0, 1) > 0.95);
 	CHECK(std::abs(corr(0, 2)) < 0.1 && std::abs(corr(0, 3)) < 0.1);
 }
+
+TEST(room_absorption_from_octaves) {
+	std::array<std::array<double, 6>, 6> o{};
+	for (auto& s : o) s = { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6 };
+	const auto a = room::Absorption::from_octaves(o);
+	CHECK(a.bands.size() == 7 && a.edges.size() == 6);
+	CHECK(a.bands[a.band_of(125.0)][0] == 0.1 && a.bands[a.band_of(10000.0)][5] == 0.6);
+	CHECK_NEAR(a.bands[a.band_of(350.0)][3], 0.25, 1e-12);  // between the 250 and 500 Hz octaves
+}

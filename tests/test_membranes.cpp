@@ -2,10 +2,13 @@
 #include "audphys/membranes.hpp"
 #include "audphys/tools.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
+using namespace audphys;
 using namespace audphys::membranes;
+static const double PI = std::numbers::pi;
 
 // Reference values: Abramowitz & Stegun tables (also scipy.special)
 TEST(bessel_first_kind_values) {
@@ -122,4 +125,69 @@ TEST(air_loaded_light_membrane_keeps_every_mode) {
 		CHECK(modes.size() == below);
 		for (const auto& md : modes) CHECK(md.omega <= wmax);
 	}
+}
+
+// ---- Two heads on one shell ----
+
+// Two equal heads: in the modes where they move the same way the shell's volume does not change, so the air inside
+// does nothing and those frequencies are exactly a single head's. In the others it is an extra spring.
+TEST(membranes_two_heads_equal) {
+	const Air air;
+	const CircularMembrane head(0.2, 1500.0, 0.35);
+	const TwoHeads d(head, head, 0.3, air, 12.0);
+	const auto one = air_loaded_modes(head, air, 12.0 / 0.2 * std::sqrt(1500.0 / 0.35), 0.0, 0.0, 2);
+	std::size_t same = 0, axial = 0;
+	for (const auto& l : one) if (l.m == 0)
+		for (const auto& md : d.modes()) if (md.m == 0 && std::abs(md.omega / l.omega - 1.0) < 1e-10) { ++same; break; }
+	for (const auto& l : one) axial += l.m == 0;
+	CHECK(axial == 4 && same == axial);
+	CHECK(d.modes()[1].omega > 1.2 * d.modes()[0].omega);
+	for (const auto& md : d.modes()) CHECK_NEAR(md.share[0] + md.share[1], 1.0, 1e-12);
+	CHECK_NEAR(d.modes()[0].share[0], 0.5, 1e-9);
+	// moving the same way, the two faces nearly cancel at long wavelengths: far less is radiated than by one head
+	CHECK(d.modes()[0].radiation < 0.15 * one[0].decay_rate);
+}
+
+// A very long shell joins nothing: each head keeps its own frequencies
+TEST(membranes_two_heads_far_apart) {
+	const Air air;
+	const CircularMembrane a(0.2, 1500.0, 0.35), b(0.2, 900.0, 0.12);
+	const TwoHeads d(a, b, 1e9, air, 9.0);
+	for (const auto* mem : { &a, &b })
+		for (const auto& l : air_loaded_modes(*mem, air, 9.0 / 0.2 * std::sqrt(mem->get_tension() / mem->get_sigma()), 0.0, 0.0, 2)) {
+			double best = 1.0;
+			for (const auto& md : d.modes()) if (md.m == l.m) best = std::min(best, std::abs(md.omega / l.omega - 1.0));
+			CHECK(best < 1e-6);
+		}
+}
+
+TEST(membranes_tuned_heads) {
+	const Air air;
+	for (double hz : { 55.0, 196.0 }) {
+		const TwoHeads d = tuned_heads(0.18, 0.15, 0.36, hz > 100.0 ? 0.105 : 0.35, 0.9, 2.0 * PI * hz, air, 20.0, false);
+		CHECK_NEAR(d.modes()[0].omega / (2.0 * PI), hz, 1e-5);
+		for (const auto& md : d.modes()) CHECK(md.m == 0 || md.share[1] == 0.0);  // both = false
+	}
+}
+
+// The closed-form far field against the Rayleigh integral over the head (acoustics::BaffledCircle), 30 m away
+TEST(membranes_heads_radiator) {
+	const Air air;
+	const CircularMembrane head(0.2, 3000.0, 0.35);
+	const TwoHeads d(head, CircularMembrane(0.2, 2000.0, 0.35), 0.3, air, 9.0);
+	const ModalModel m = modal_model(d, 0.0);
+	const HeadsRadiator closed(d, air, true);       // close: the head's whole baffled pressure
+	const acoustics::BaffledCircle integral(m, 0.2, { 0.0, 0.0, 0.15 }, air);  // the struck head (z = 0 of the part), facing +z
+	const Point x{ 12.0, 9.0, 26.0 };
+	std::size_t compared = 0;
+	for (std::size_t n = 0; n < m.count(); ++n) {
+		if (d.modes()[n].share[0] < 1.0) continue;  // modes of the struck head alone
+		acoustics::Complex p, q;
+		std::array<acoustics::Complex, 3> g;
+		closed.field(n, m.omega(n), x, p, g);
+		integral.field(n, m.omega(n), x, q, g);
+		CHECK_NEAR(std::abs(p), std::abs(q), 0.01);
+		++compared;
+	}
+	CHECK(compared >= 5);
 }

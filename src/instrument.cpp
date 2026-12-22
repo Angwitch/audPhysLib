@@ -136,6 +136,43 @@ double Reed::force(double, double, double, double free_v, double, double gain_v)
 	return U = flow_of(best);
 }
 
+double Reed::open_area(double zeta, double Z0, double closing_pressure, double rho) {
+	if (!(zeta > 0.0) || !(Z0 > 0.0) || !(closing_pressure > 0.0) || !(rho > 0.0)) throw std::invalid_argument("Reed::open_area: need zeta, Z0, closing_pressure, rho > 0");
+	return zeta / (Z0 * std::sqrt(2.0 / (rho * closing_pressure)));
+}
+
+double Reed::threshold(double zeta, double Z0, double Z_peak) {
+	if (!(zeta > 0.0) || !(Z0 > 0.0) || !(Z_peak > 0.0)) throw std::invalid_argument("Reed::threshold: need zeta, Z0, Z_peak > 0");
+	const double loss = Z0 / (zeta * Z_peak);
+	if (!(loss < 1.0)) throw std::domain_error("Reed::threshold: the reed shuts before the pipe sounds");
+	return brent([loss](double x) { return (3.0 * x - 1.0) / (2.0 * std::sqrt(x)) - loss; }, 0.3, 1.0, 1e-12, std::size_t(100));
+}
+
+// ---- Rattle and Damper ------------------------------------------------------------------------
+
+Rattle::Rattle(Site s, double mass, double preload, double stiffness, double damping)
+	: Exciter(s), M(mass), F0(preload), K(stiffness), R(damping), z(-preload / stiffness) {
+	if (!(mass > 0.0) || !(preload >= 0.0) || !(stiffness > 0.0) || !(damping >= 0.0))
+		throw std::invalid_argument("Rattle: need mass, stiffness > 0 and preload, damping >= 0");
+}
+
+// Over one step the mass goes to z + v dt + (F - F0) dt^2 / 2M under a contact force F, and the part's point to
+// free_y - gain_y (F - F0). Both are linear in F, and so is the law F = K pen + R pen', so F follows directly.
+double Rattle::force(double, double dt, double free_y, double free_v, double gain_y, double gain_v) {
+	const double zf = z + v * dt - 0.5 * F0 / M * dt * dt, vf = v - F0 / M * dt;
+	const double pen = free_y + gain_y * F0 - zf, rate = free_v + gain_v * F0 - vf;
+	double F = 0.0;
+	if (pen > 0.0) F = std::max(0.0, (K * pen + R * rate) / (1.0 + K * (gain_y + 0.5 * dt * dt / M) + R * (gain_v + dt / M)));
+	z = zf + 0.5 * F * dt * dt / M;
+	v = vf + F * dt / M;
+	return push = F0 - F;
+}
+
+void Damper::set_resistance(double resistance) {
+	if (!(resistance >= 0.0)) throw std::invalid_argument("Damper: resistance must be >= 0");
+	R = resistance;
+}
+
 // ---- Instrument ------------------------------------------------------------------------------
 
 Instrument::Instrument(double sample_rate) : fs(sample_rate) {
@@ -179,6 +216,26 @@ void Instrument::connect(Site a, Site b, double stiffness, double damping) {
 		throw std::invalid_argument("Instrument::connect: stiffness and damping must be >= 0");
 	joints.push_back({ a, b, stiffness, damping, false });
 	joints_dirty = true;
+}
+
+std::size_t Instrument::add_contact(Site a, Site b, double stiffness, double damping, double gap) {
+	check_site(a, "Instrument::add_contact");
+	check_site(b, "Instrument::add_contact");
+	if (!(stiffness > 0.0) || !(damping >= 0.0) || !std::isfinite(gap))
+		throw std::invalid_argument("Instrument::add_contact: need stiffness > 0, damping >= 0 and a finite gap");
+	const double steady = std::max(0.0, -stiffness * gap);
+	contacts.push_back({ a, b, stiffness, damping, gap, gap, steady, steady });
+	return contacts.size() - 1;
+}
+
+void Instrument::set_gap(std::size_t contact, double gap) {
+	if (!std::isfinite(gap)) throw std::invalid_argument("Instrument::set_gap: the gap must be finite");
+	contacts.at(contact).gap = gap;
+}
+
+void Instrument::push(const Site& s, double F) {
+	banks[s.part].correct(s.point, F);
+	if (keep_pushes) pushes.emplace_back(s, F);
 }
 
 void Instrument::attach(std::unique_ptr<Exciter> e) {
@@ -313,6 +370,7 @@ void Instrument::set_radiator(std::size_t p, std::shared_ptr<const acoustics::Ra
 std::size_t Instrument::add_microphone(const acoustics::Microphone& mic, std::size_t channel, Air air) {
 	Mic m{ mic, channel, air, {}, std::mt19937(mic.seed), {} };
 	mics.push_back(std::move(m));
+	keep_pushes = keep_pushes || mic.hears_pushes;
 	if (out.size() <= channel) out.resize(channel + 1, 0.0);
 	mics_dirty = true;
 	return mics.size() - 1;
@@ -355,6 +413,7 @@ void Instrument::hearing_gains(const Mic& m, Hearing& hr) const {
 		hr.gi[n] = G.imag();
 	}
 	hr.scale = s;
+	hr.push.clear();
 }
 
 double Instrument::gain(const Site& i, const Site& j, bool velocity) const {
@@ -411,6 +470,7 @@ void Instrument::build_joint_solver() {
 }
 
 void Instrument::step() {
+	pushes.clear();
 	for (auto& b : banks) b.predict();
 
 	for (auto& a : active) {
@@ -424,7 +484,22 @@ void Instrument::step() {
 		const double F = a.e->force(t, dt(), b.predicted_displacement(s.point), free_v, a.gy, gv);
 		a.last2 = a.last;
 		a.last = F;
-		if (F != 0.0) b.correct(s.point, F);
+		if (F != 0.0) push(s, F);
+	}
+
+	// Contacts: the overlap and its rate at the end of the step are linear in the force F between the two points
+	for (auto& c : contacts) {
+		const ModalBank &A = banks[c.a.part], &B = banks[c.b.part];
+		const double gy = gain(c.a, c.a, false) + gain(c.b, c.b, false) - 2.0 * gain(c.a, c.b, false);
+		const double gv = gain(c.a, c.a, true) + gain(c.b, c.b, true) - 2.0 * gain(c.a, c.b, true);
+		const double pen = B.predicted_displacement(c.b.point) - A.predicted_displacement(c.a.point) - c.gap + gy * c.steady;
+		const double rate = B.predicted_velocity(c.b.point) - A.predicted_velocity(c.a.point) + (c.before - c.gap) / dt() + gv * c.steady;
+		c.F = pen > 0.0 ? std::max(0.0, (c.K * pen + c.R * rate) / (1.0 + c.K * gy + c.R * gv)) : 0.0;
+		c.before = c.gap;
+		if (c.F != c.steady) {
+			push(c.a, c.F - c.steady);
+			push(c.b, c.steady - c.F);
+		}
 	}
 
 	if (!joints.empty()) {
@@ -447,8 +522,8 @@ void Instrument::step() {
 		}
 		const linalg::Vector F = joint_inverse * rhs;  // held over this step
 		for (std::size_t c = 0; c < n; ++c) {
-			banks[joints[c].a.part].correct(joints[c].a.point, -F[c]);
-			banks[joints[c].b.part].correct(joints[c].b.point, F[c]);
+			push(joints[c].a, -F[c]);
+			push(joints[c].b, F[c]);
 			joint_force[c] = 2.0 * F[c] - joint_force[c];  // F_{k+1}
 		}
 	}
@@ -469,14 +544,33 @@ void Instrument::step() {
 			const ModalModel& mm = b.model();
 			const double scale = b.frequency_scale();  // the quarter-period term needs the frequency it rings at now
 			double now = 0.0;
-			for (std::size_t n = 0; n < hr.gr.size(); ++n) {
-				const double v = b.modal_velocity(n), w = mm.omega(n) * scale, al = mm.decay_rate(n);
-				now += hr.gr[n] * v;
-				if (w > al) {  // the quarter-period-shifted velocity of a decaying sinusoid (see header)
-					const double wd = std::sqrt(w * w - al * al);
-					now -= hr.gi[n] * (w * w * b.modal_displacement(n) + al * v) / wd;
+			if (hr.at != scale) {
+				hr.w2.resize(hr.gr.size()); hr.al.resize(hr.gr.size()); hr.wd.resize(hr.gr.size());
+				for (std::size_t n = 0; n < hr.gr.size(); ++n) {
+					const double w = mm.omega(n) * scale, al = mm.decay_rate(n);
+					hr.w2[n] = w * w;
+					hr.al[n] = al;
+					hr.wd[n] = w > al ? std::sqrt(w * w - al * al) : 0.0;
 				}
+				hr.at = scale;
 			}
+			for (std::size_t n = 0; n < hr.gr.size(); ++n) {
+				const double v = b.modal_velocity(n);
+				now += hr.gr[n] * v;
+				if (hr.wd[n] > 0.0)  // the quarter-period-shifted velocity of a decaying sinusoid (see header)
+					now -= hr.gi[n] * (hr.w2[n] * b.modal_displacement(n) + hr.al[n] * v) / hr.wd[n];
+			}
+			if (m.spec.hears_pushes)  // F phi / m in the acceleration, see Microphone
+				for (const auto& [site, F] : pushes) {
+					if (site.part != hr.part) continue;
+					for (std::size_t i = hr.push.size(); i < b.points(); ++i) {
+						double g = 0.0;
+						for (std::size_t n = 0; n < hr.gi.size(); ++n)
+							if (hr.wd[n] > 0.0) g += hr.gi[n] * b.shape_at(i, n) / (mm.modal_mass(n) * hr.wd[n]);
+						hr.push.push_back(g);
+					}
+					now += hr.push[site.point] * F;
+				}
 			// delay line of length D + 1: write now, read the value written D samples ago
 			hr.line[hr.pos] = now;
 			hr.pos = (hr.pos + 1) % hr.line.size();
@@ -484,7 +578,7 @@ void Instrument::step() {
 		}
 		const auto& sp = m.spec;
 		double volts = sp.sensitivity * s + sp.sensitivity * 20e-6 * std::pow(10.0, sp.self_noise_dba / 20.0) * m.noise(m.rng);
-		const double clip = sp.sensitivity * std::sqrt(2.0) * 20e-6 * std::pow(10.0, sp.max_spl / 20.0);
+		const double clip = std::abs(sp.sensitivity) * std::sqrt(2.0) * 20e-6 * std::pow(10.0, sp.max_spl / 20.0);
 		out[m.channel] += std::clamp(volts, -clip, clip);
 	}
 

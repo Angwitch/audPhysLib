@@ -81,3 +81,26 @@ TEST(flexible_string_modes_sum_to_its_greens_function) {
 		CHECK_NEAR(sum, m.static_compliance({ 0.2 }, { 0.5 }), 1e-4);
 	}
 }
+
+// The mass chosen for a pitch gives a string whose own modes say so
+TEST(string_mass_for_pitch) {
+	const double w = 2 * std::numbers::pi * 110.0;
+	CHECK_NEAR(String(0.65, mass_for_pitch(0.65, 70.0, w), 70.0, 4e-4, { 5e9, 0.0 }).fundamental(), w, 1e-13);
+	const double mu = solid_wire_mass_for_pitch(0.3, 700.0, 4.0 * w, 2e11, 7850.0), r = std::sqrt(mu / (7850.0 * std::numbers::pi));
+	const auto m = stiff_modal_model(String(0.3, mu, 700.0, r, { 2e11, 1.0 }), r, Air(), 6.0 * w);
+	CHECK_NEAR(m.omega(0), 4.0 * w, 1e-9);
+	CHECK(mu > mass_for_pitch(0.3, 700.0, 4.0 * w));
+}
+
+// A string whose end rests on a spring K: tan(kL) = -T k / K. On a rigid support, the fixed string's own pitch.
+TEST(string_frequency_on_support) {
+	const double L = 0.65, T = 70.0, mu = 4e-3, c = std::sqrt(T / mu);
+	CHECK_NEAR(frequency_on_support(L, T, mu, [](double) { return 0.0; }), std::numbers::pi * c / L, 1e-14);
+	const double K = 5e4, k = frequency_on_support(L, T, mu, [K](double) { return 1.0 / K; }) / c;
+	CHECK_NEAR(std::tan(k * L), -T * k / K, 1e-9);
+	CHECK(k < std::numbers::pi / L);
+	// the same joint made of parts: string free at x = 0, held there by the spring
+	Instrument ins(48000.0);
+	const auto s = ins.add_part(modal_model(String(L, mu, T, 4e-4, { 5e9, 0.0 }), Air(), 2 * std::numbers::pi * 8000.0, End::Free, End::Fixed));
+	CHECK_NEAR(1.0 / ins.part(s).model().static_compliance({}, {}), T / L, 1e-9);
+}

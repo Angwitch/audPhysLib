@@ -158,3 +158,29 @@ TEST(modal_bank_rejects_changes_after_predict) {
 	b.apply_force(p, 1.0);  // allowed again once the step is committed
 	b.step();
 }
+
+// A mode that has died away becomes exactly zero, not ever smaller subnormal numbers (which are very slow)
+TEST(modal_silence_is_zero) {
+	ModalBank b(ModalModel({ 1000.0 }, { 900.0 }, { 1.0 }, [](std::size_t, const Point&) { return 1.0; }), 1.0 / 48000.0);
+	b.apply_impulse(b.add_point({}), 1.0);
+	for (int k = 0; k < 4800; ++k) b.step();
+	CHECK(b.modal_displacement(0) != 0.0);  // e^-90: tiny, still there
+	for (int k = 0; k < 48000; ++k) b.step();
+	CHECK(b.modal_displacement(0) == 0.0 && b.modal_velocity(0) == 0.0);
+}
+
+// Turning modes keeps them orthonormal: sums of products over all modes do not change
+TEST(modal_uneven_turns) {
+	std::vector<double> w, a, b;
+	for (int n = 0; n < 40; ++n) { w.push_back(1000.0 + 7.0 * n * n); a.push_back(std::sin(1.3 * n)); b.push_back(std::cos(0.7 * n)); }
+	auto dot = [](const std::vector<double>& x, const std::vector<double>& y) { double s = 0.0; for (std::size_t n = 0; n < x.size(); ++n) s += x[n] * y[n]; return s; };
+	const double aa = dot(a, a), ab = dot(a, b);
+	auto c = a, d = b;
+	for (const ModeTurn& t : uneven_turns(w, 0.01)) { CHECK(t.i < t.j); t.apply(c[t.i], c[t.j]); t.apply(d[t.i], d[t.j]); }
+	CHECK_NEAR(dot(c, c), aa, 1e-12);
+	CHECK_NEAR(dot(c, d), ab, 1e-11);
+	double moved = 0.0;
+	for (std::size_t n = 0; n < a.size(); ++n) moved = std::max(moved, std::abs(c[n] - a[n]));
+	CHECK(moved > 1e-2);
+	for (const ModeTurn& t : uneven_turns(w, 0.0)) CHECK(t.s == 0.0);
+}

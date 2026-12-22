@@ -252,4 +252,12 @@ double EllipticalPlate::frequency() const {
 	return 2.0 * PI * f;
 }
 
+double frequency_ratio(const Plate& from, const Plate& to) {
+	return to.get_thickness() / from.get_thickness() * std::sqrt((to.get_youngs_mod() / from.get_youngs_mod()) / (to.get_rho() / from.get_rho()));
+}
+double mass_ratio(const Plate& from, const Plate& to) { return to.get_rho() / from.get_rho() * (to.get_thickness() / from.get_thickness()); }
+double compliance_ratio(const Plate& from, const Plate& to) {
+	return 1.0 / ((to.get_youngs_mod() / from.get_youngs_mod()) * std::pow(to.get_thickness() / from.get_thickness(), 3));
+}
+
 } // namespace audphys::plates

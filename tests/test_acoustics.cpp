@@ -369,3 +369,21 @@ TEST(acoustics_pipe_overlap_is_corrected) {
 		CHECK_NEAR(amp, std::abs(pipe.input_impedance(w)), 0.06);
 	}
 }
+
+TEST(acoustics_bend_round) {
+	CHECK_NEAR(acoustics::bend_round(0.2, 1e-3, air), 1.0, 1e-9);
+	CHECK_NEAR(acoustics::bend_round(0.2, air.get_c() / 0.2, air), 0.5, 1e-12);  // k a = 1
+	CHECK(acoustics::bend_round(0.2, 1e6, air) < 1e-4);
+}
+
+// Each microphone gets the nearest place's sound, scaled
+TEST(acoustics_stored_field) {
+	const acoustics::StoredField f({ { -1, 0, 1 }, { 1, 0, 1 } }, { { { { 1, 2 } }, { { 3, 4 } } } }, {}, 2.0);
+	acoustics::Complex p;
+	std::array<acoustics::Complex, 3> g;
+	f.field(0, 100.0, { 0.9, 0.1, 1.0 }, p, g);
+	CHECK(p == acoustics::Complex(6, 8) && g[0] == acoustics::Complex(0, 0));
+	f.field(0, 100.0, { -1.2, 0.0, 1.0 }, p, g);
+	CHECK(p == acoustics::Complex(2, 4));
+	CHECK_THROWS(acoustics::StoredField({ { 0, 0, 1 } }, { {} }));
+}

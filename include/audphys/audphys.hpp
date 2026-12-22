@@ -17,6 +17,7 @@
 #include "pipes.hpp"
 #include "plates.hpp"
 #include "room.hpp"
+#include "signal.hpp"
 #include "special.hpp"
 #include "strings.hpp"
 #include "tools.hpp"

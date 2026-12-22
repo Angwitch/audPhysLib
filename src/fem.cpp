@@ -1,5 +1,6 @@
 #include "audphys/fem.hpp"
 #include "audphys/sparse.hpp"
+#include "audphys/special.hpp"
 #include "audphys/tools.hpp"
 
 #include <algorithm>
@@ -1017,6 +1018,19 @@ void BaffledMesh::field(std::size_t n, double w, const Point& x, acoustics::Comp
 	const C f = C(0.0, w * air.get_rho() / (2.0 * PI));
 	p = f * sp;
 	grad = { f * gx, f * gy, f * gz };
+}
+
+acoustics::Complex far_field(const RoundShell& shell, const RoundMode& mode, double from_axis, const Air& air) {
+	std::vector<double> x, wx;
+	gauss_legendre_nodes(160, x, wx);
+	const double k = mode.omega / air.get_c(), sin_a = std::sin(from_axis), cos_a = std::cos(from_axis), half = 0.5 * (shell.outer - shell.inner);
+	acoustics::Complex sum = 0.0;
+	for (std::size_t i = 0; i < x.size(); ++i) {
+		const double r = shell.inner + (x[i] + 1.0) * half;
+		sum += wx[i] * half * r * mode.deflection(r) * special::bessel(double(mode.waves), k * r * sin_a) * std::polar(1.0, k * cos_a * shell.profile(r).z);
+	}
+	const acoustics::Complex turn[4] = { 1.0, { 0, 1 }, -1.0, { 0, -1 } };
+	return sum * acoustics::Complex(0.0, mode.omega * air.get_rho()) * turn[mode.waves % 4];
 }
 
 } // namespace audphys::fem

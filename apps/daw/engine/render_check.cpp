@@ -60,6 +60,12 @@ int main(int argc, char** argv) {
 					const int span = info.highest - info.lowest;
 					for (int n : { info.lowest, info.lowest + span / 3, info.lowest + 2 * span / 3, info.highest }) {
 						const auto s = daw::render(int(i), n, 0.8, info.sustained ? 1.5 : 0.5, P);
+						if (!info.pitched) {  // the key is a size: nothing to be in tune with, but the level must be sane
+							float top = 0;
+							for (float x : s.left) top = std::max(top, std::isfinite(x) ? std::fabs(x) : 1e9f);
+							std::printf("  %3d (peak %.2f)", n, top);
+							continue;
+						}
 						const double f0 = 440.0 * std::pow(2.0, (n - 69) / 12.0);
 						const double c = 1200 * std::log2(pitch_near(s.left, f0, info.sustained ? 0.5 : 0.05, info.sustained ? 0.9 : 0.6) / f0);
 						float peak = 0;
@@ -121,12 +127,16 @@ int main(int argc, char** argv) {
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			float peak = 0;
 			for (std::size_t k = 0; k < s.left.size(); ++k) peak = std::max(peak, std::max(std::fabs(s.left[k]), std::fabs(s.right[k])));
+			demoL.insert(demoL.end(), s.left.begin(), s.left.end());
+			demoR.insert(demoR.end(), s.right.begin(), s.right.end());
+			if (!info.pitched) {
+				std::printf("  note %3d  (unpitched)  peak %.3f  %5.0f ms for %.1f s\n", n, peak, ms, s.left.size() / daw::RATE);
+				continue;
+			}
 			const double f0 = 440.0 * std::pow(2.0, (n - 69) / 12.0);
 			const double fp = pitch_near(s.left, f0, info.sustained ? 0.5 : 0.05, info.sustained ? 0.9 : 0.6);
 			std::printf("  note %3d  %7.2f Hz  found %8.2f Hz (%+6.1f cents)  peak %.3f  %5.0f ms for %.1f s\n", n, f0, fp,
 			            1200 * std::log2(fp / f0), peak, ms, s.left.size() / daw::RATE);
-			demoL.insert(demoL.end(), s.left.begin(), s.left.end());
-			demoR.insert(demoR.end(), s.right.begin(), s.right.end());
 		}
 		write_stereo_wav(std::string("daw_") + info.id + ".wav", int(daw::RATE), 24, demoL, demoR);
 	}

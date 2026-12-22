@@ -30,6 +30,7 @@ struct InstrumentInfo {
 	bool expressive;              // follows pitch and dynamics lines during a note (bowed, blown)
 	std::vector<Param> params;
 	const char* about;            // one paragraph: how it is built
+	bool pitched = true;          // false: the keys choose a size, not a pitch
 };
 
 const std::vector<InstrumentInfo>& catalogue();

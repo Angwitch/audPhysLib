@@ -5,7 +5,7 @@ Schubert's String Quartet No. 14 in D minor, "Death and the Maiden" (see "The de
 is compiled to WebAssembly and renders every note in the browser, on worker threads; Web Audio mixes and plays them.
 
 ```
-engine/instruments.hpp/.cpp   the seven instrument designs (application code: which parts, how joined,
+engine/instruments.hpp/.cpp   the ten instrument designs (application code: which parts, how joined,
                               how played, how heard), their playing and construction controls, render()
 engine/generate_tables.cpp    native design program: marimba bar tuning, timpani tensions and microphone
                               fields, the guitar top's finite-element modes -> tables.cpp
@@ -167,6 +167,7 @@ instrument maker would, so every note still sounds at its pitch:
 | Marimba | bar wood (rosewood / padauk), bar width | a bar of another wood is the rosewood bar scaled by sqrt((E/rho)/(E/rho)_rosewood), which keeps f1 and f2 = 4 f1 exactly; width does not change bending frequencies |
 | Glockenspiel | bar metal (steel / aluminium / brass), thickness, width | root search on length, per note and build |
 | Timpani | drum size, kettle volume, head weight | the drum is designed in the browser: tension root search over the air-loaded modes, then each mode's sound at the microphones (a few seconds per note, the first time) |
+| Cymbal | alloy (two bronzes, brass), edge thickness, bow height, hammering | nothing to tune: the key chooses the size, 22 to 8 inches |
 | Clarinet | bore radius, reed strength | bore length solved, then two secant steps on the frequency actually played |
 | Violin, viola, cello | string tension, string length, body size | string mass chosen for the open pitch, then each note is bowed once, measured and corrected (a player's intonation: a bowed string sounds a little flat, most on low strings); body size moves every body resonance by 1/size |
 
@@ -192,8 +193,13 @@ instrument sends its sound out in its own pattern (`daw::radiation`, built from 
 | Guitar | top plate, 17 cm, facing forward | omni in the bass, forward above ~1 kHz |
 | Marimba, glockenspiel | bare bars moving up and down | dipole: loud above and below, silent edge-on (no resonators modelled) |
 | Timpani | head facing the ceiling, 36 cm | higher partials go up rather than sideways |
+| Cymbal | a thin plate open on both faces, its top tilted 25° toward the listener | dipole: loud above and below, quiet edge-on |
 | Clarinet | open end of the 7.5 mm bore, pointing down and forward | nearly omni (no bell) |
 | Violin | top plate, 9 cm, facing up and forward | omni low down, up and forward above ~2 kHz |
+
+The cymbal is linear: it rings and shimmers like a light or medium stroke. The swelling crash of a hard one,
+where big vibrations pass energy to higher modes, is not modelled. Its losses and hammering are chosen by
+judgement, not measured. In a MIDI export it goes to the percussion channel (ride 51, splash 55).
 
 Patterns act in four bands (below 500 Hz, 500 Hz-2 kHz, 2-8 kHz, above), joined by complementary
 linear-phase filters. Each reflection leaves the mirror image of the player, so turning a player toward a
@@ -209,6 +215,7 @@ wall sends its bright sound to the microphone by way of that wall. The floor pla
 | Marimba, A2-C7 | rosewood Timoshenko FEM bars with a parabolic undercut, on cords at the nodes | root searches on length and arch depth: f1 = note, f2 = 4 f1 (top four bars cannot reach 4x) |
 | Glockenspiel, G5-C8 | metal bars, exact free-free Timoshenko modes | root search on length |
 | Timpani, D2-A3 | air-loaded heads (both faces) with a kettle air spring; overhead microphones | root search on tension: the (1,1) mode is the note |
+| Cymbal, 22 to 8 in (keys C3-F4) | a bronze shell with a bow and a bell (`fem::round_modes`, several hundred modes to 14 kHz), hammering as a mixing of neighbouring modes; two microphones | unpitched: one shell, solved once, scaled to each key's size |
 | Clarinet, D3-C6 | quasi-static reed on a cylindrical bore (impedance peaks as modes); microphone at 1 m | bore length per note, then two secant steps on the frequency actually played |
 | Violin, G3-A6 | bowed strings (stick-slip friction) driving a body of measured-mobility resonances | string choice and fingered length, then measured intonation |
 | Viola, C3-D6 | the violin's physics on a 380 mm length, strings C G D A, a body 17% larger | as the violin |

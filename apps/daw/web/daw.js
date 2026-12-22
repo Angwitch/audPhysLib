@@ -8,7 +8,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const noteName = (p) => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 const isBlack = (p) => [1, 3, 6, 8, 10].includes(p % 12);
-const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a' };
+const COLOR = { piano: '#5b8de0', guitar: '#d39a45', marimba: '#c9654a', glock: '#e3cf55', timpani: '#9a6ed6', clarinet: '#45b8a0', violin: '#d75c8f', viola: '#f08fbf', cello: '#9b4a7a', cymbal: '#b9c2cc' };
 const BPB = 4;  // beats per bar
 const SONG_KEY = 'audphys-studio-song-v2';  // v2: the string quartet demo (older saved songs are left alone)
 // Where the song and custom instruments are kept: the browser's storage, or, in the desktop program, files
@@ -1915,7 +1915,7 @@ function controlsOf(t) {
     const row = el('div', 'knobs');
     for (const k of idx) row.append(info.params[k].choices ? choiceEl(t, k) : knobEl(t, k));
     g.append(row);
-    if (build) g.append(el('p', 'ctl-note', 'Every note is retuned for the new construction.' + (t.inst === 'timpani' ? ' A changed drum is designed in your browser: a few seconds per note the first time.' : '')));
+    if (build) g.append(el('p', 'ctl-note', t.inst === 'cymbal' ? 'Each key is a cymbal of another size: 22 inches at the lowest, a semitone smaller at each key.' : 'Every note is retuned for the new construction.' + (t.inst === 'timpani' ? ' A changed drum is designed in your browser: a few seconds per note the first time.' : '')));
     box.append(g);
   };
   group('Construction', true);
@@ -1968,7 +1968,7 @@ function paramsChanged(t, build) {
   clearTimeout(paramTimer);
   paramTimer = setTimeout(() => { prefetch(); renderInspector(); }, 150);
   changed(false);
-  status(build ? `${t.name}: new construction; retuning and re-rendering its notes${t.inst === 'timpani' ? ' (designing the drum: a few seconds per note)' : ''}`
+  status(build ? `${t.name}: new construction; ${t.inst === 'cymbal' ? '' : 'retuning and '}re-rendering its notes${t.inst === 'timpani' ? ' (designing the drum: a few seconds per note)' : ''}`
     : `${t.name}: playing changed; re-rendering its notes`);
 }
 
@@ -2202,7 +2202,7 @@ function stageGeom() {
   const ox = padL + Math.max(0, (r.width - padL - padR - s * S.w) / 2), oy = padT + Math.max(0, (r.height - padT - padB - s * S.d) / 2);
   return { W: r.width, H: r.height, s, ox, oy, wide, panelW, panelH, X: (x) => ox + x * s, Y: (y) => oy + y * s, x: (px) => (px - ox) / s, y: (py) => (py - oy) / s };
 }
-const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn', viola: 'Va', cello: 'Vc' };
+const GLYPH = { piano: 'Pn', guitar: 'Gt', marimba: 'Mb', glock: 'Gl', timpani: 'Tp', clarinet: 'Cl', violin: 'Vn', viola: 'Va', cello: 'Vc', cymbal: 'Cy' };
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 function lobePath(cx, cy, axis, a, R) {
@@ -3058,18 +3058,19 @@ function midiBytes() {
     { tick: 0, order: 2, bytes: [0xFF, 0x58, 4, 4, 2, 24, 8] }]);
   const tracks = [];
   song.tracks.forEach((t, i) => {
-    const ch = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][i % 15];
+    const drum = t.inst === 'cymbal';  // General MIDI has cymbals only on the percussion channel: 51 ride, 55 splash
+    const ch = drum ? 9 : [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][i % 15];
     const ev = [], at = (beat) => Math.max(0, Math.round(beat * PPQ));
     const name = text(t.name);
     ev.push({ tick: 0, order: 0, bytes: [0xFF, 0x03, ...vlq(name.length), ...name] });
-    ev.push({ tick: 0, order: 1, bytes: [0xC0 | ch, GM[t.inst] ?? 0] });
+    if (!drum) ev.push({ tick: 0, order: 1, bytes: [0xC0 | ch, GM[t.inst] ?? 0] });
     // pitch-bend range: RPN 0 = 12 semitones
     for (const [cc, v] of [[101, 0], [100, 0], [6, 12], [38, 0], [101, 127], [100, 127]]) ev.push({ tick: 0, order: 2, bytes: [0xB0 | ch, cc, v] });
     const bend = (cents) => { const v = Math.max(0, Math.min(16383, Math.round(8192 + (cents / 1200) * 8191))); return [0xE0 | ch, v & 0x7F, v >> 7]; };
     const expressive = engine.byId[t.inst] && engine.byId[t.inst].expressive;
     for (const c of t.clips) for (const n of c.notes) {
       if (n.s >= c.len * BPB) continue;
-      const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = Math.max(0, Math.min(127, n.p));
+      const b0 = c.bar * BPB + n.s, d = Math.min(n.d, c.len * BPB - n.s), p = drum ? (n.p < 60 ? 51 : 55) : Math.max(0, Math.min(127, n.p));
       const vel = Math.max(1, Math.min(127, Math.round(n.v * 127)));
       const x = expressive && n.x;
       // MIDI has no sloping lines: a step every 1/64 beat (about 8 ms) where the value has changed

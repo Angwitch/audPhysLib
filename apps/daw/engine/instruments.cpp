@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
+#include <cstdint>
 #include <map>
 #include <memory>
 #if !defined(__wasm__)
@@ -616,6 +618,137 @@ Stereo timpani(int n, double vel, double, const double* P, const Expression*) {
 }
 
 // ======================================================================================================
+// Cymbal: a thin bronze shell, free at its rim and at its centre hole (it hangs loosely on felts), solved
+// on its profile (fem::round_modes): a shallow bow with a raised bell in the middle, half as thick again at
+// the centre as at the edge. A cymbal has no one pitch, so the keys choose its size: 22 inches at the lowest key,
+// each key a semitone smaller, down to 8 inches. A shell scaled by L in every length keeps its mode
+// shapes, its frequencies go as 1/L and its modal masses as L^3, so one solve serves every key.
+// Heard by two microphones 1 m away, 30 degrees off the axis: each mode's far field is the Rayleigh
+// integral over the shell (as if in a baffle, with the height of the shell in the phase),
+//     p = j w rho / (2 pi d)  integral of v e^(j k . x) dS,
+// so finely divided modes are nearly silent: neighbouring patches cancel.
+// Hammering. In a perfectly round shell that silences nearly all of the treble. A real cymbal is uneven,
+// and unevenness mixes modes whose frequencies lie close together, so that the quiet ones borrow some
+// sound from the loud ones. Each pair (i, j) of modes is turned into each other by the angle that
+// a random symmetric unevenness of relative strength e gives two neighbours,
+//     tan 2 angle = 2 e g w_i w_j / (w_i^2 - w_j^2),   g random in [-1, 1],
+// always with the same random numbers: one particular cymbal. Turns keep the modes orthonormal and leave
+// the frequencies as they are. It takes the unevenness as symmetric about the strike's axis (cos only).
+// The model is linear. It has the ring and shimmer of a light or medium stroke; the swelling crash of a
+// hard one needs large-amplitude (von Karman) coupling between the modes.
+// ======================================================================================================
+const double CYMBAL_RADIUS = 0.2794, CYMBAL_TOP = 14000.0;  // 22 inches; highest mode kept [Hz]
+const int CYMBAL_LOWEST = 48, CYMBAL_HIGHEST = 65;
+const Metal CYMBAL_METAL[3] = { { 1.10e11, 0.34, 8700.0 },   // bell bronze (20% tin)
+                                { 1.15e11, 0.34, 8800.0 },   // malleable bronze (8% tin)
+                                { 1.00e11, 0.34, 8500.0 } }; // brass
+
+struct CymbalMode { double omega, mass; std::shared_ptr<const fem::RoundMode> shape; std::array<std::complex<double>, 2> sound; };
+using CymbalDesign = std::vector<CymbalMode>;  // at 22 inches; sound: pressure at 1 m per unit modal velocity
+
+std::shared_ptr<const CymbalDesign> cymbal_design(int metal, double thickness, double bow) {
+	static Cache<std::tuple<int, long, long>, std::shared_ptr<const CymbalDesign>> cache(40);
+	const auto key = std::make_tuple(metal, std::lround(thickness * 1e7), std::lround(bow * 1e6));
+	if (const auto hit = cache.find(key)) return *hit;
+	const double R = CYMBAL_RADIUS;
+	const Metal& mt = CYMBAL_METAL[metal];
+	const auto profile = [=](double r) {
+		const double x = r / R, c = x / 0.3, bell = c < 1.0 ? (1 - c * c) * (1 - c * c) * (1 - c * c) : 0.0;
+		return Point{ r, 0.0, bow * (1.0 - x * x) + 0.1 * R * bell };
+	};
+	const fem::RoundShell shell{ 0.006, R, profile, fem::PlateMaterial::isotropic(mt.E, mt.nu, mt.density),
+	                             [=](double r) { return thickness * (1.5 - 0.5 * r / R); } };
+	const Air air;
+	std::vector<double> x, wx;
+	gauss_legendre_nodes(160, x, wx);
+	CymbalDesign d;
+	for (const auto& md : fem::round_modes(shell, 2 * PI * CYMBAL_TOP)) {
+		// integral over the angle done exactly: 2 pi j^n J_n(k r sin a) cos(n b), b = the microphone's bearing
+		const double k = md.omega / air.get_c(), sin_a = 0.5, cos_a = std::sqrt(0.75);
+		std::complex<double> sum = 0.0;
+		for (std::size_t i = 0; i < x.size(); ++i) {
+			const double r = shell.inner + 0.5 * (x[i] + 1.0) * (R - shell.inner);
+			sum += 0.5 * wx[i] * (R - shell.inner) * r * md.deflection(r) * special::bessel(double(md.waves), k * r * sin_a) * std::polar(1.0, k * cos_a * profile(r).z);
+		}
+		const std::complex<double> turn[4] = { 1.0, { 0, 1 }, -1.0, { 0, -1 } };
+		sum *= std::complex<double>(0.0, md.omega * air.get_rho()) * turn[md.waves % 4];
+		const double n = double(md.waves);
+		d.push_back({ md.omega, md.modal_mass, std::make_shared<const fem::RoundMode>(md), { sum * std::cos(n * 0.7), sum * std::cos(n * (PI - 0.7)) } });
+	}
+	const auto design = std::make_shared<const CymbalDesign>(std::move(d));
+	cache.store(key, design);
+	return design;
+}
+
+class CymbalField : public acoustics::Radiator {
+public:
+	CymbalField(std::vector<std::array<std::complex<double>, 2>> s) : sound(std::move(s)) {}
+	void field(std::size_t n, double, const Point& x, acoustics::Complex& p, std::array<acoustics::Complex, 3>& g) const override {
+		p = sound[n][x.x < 0 ? 0 : 1];
+		g = {};
+	}
+	Point reference() const override { return {}; }
+	std::size_t modes() const override { return sound.size(); }
+private:
+	std::vector<std::array<std::complex<double>, 2>> sound;
+};
+
+// The three numbers a mode needs, for a modal mass of 1: its shape at the strike, its sound at the two microphones
+struct CymbalVoice { double omega, strike; std::array<std::complex<double>, 2> sound; };
+std::vector<CymbalVoice> cymbal_voices(const CymbalDesign& d, double r, double unevenness) {
+	std::vector<CymbalVoice> v;
+	for (const auto& md : d) {
+		const double s = 1.0 / std::sqrt(md.mass);
+		v.push_back({ md.omega, s * md.shape->deflection(r), { s * md.sound[0], s * md.sound[1] } });
+	}
+	std::uint32_t seed = 20;
+	for (std::size_t i = 0; i < v.size(); ++i)
+		for (std::size_t j = i + 1; j < v.size() && j <= i + 60; ++j) {
+			seed = seed * 1664525u + 1013904223u;
+			const double g = 2.0 * (seed / 4294967296.0) - 1.0, wi = v[i].omega, wj = v[j].omega;
+			const double angle = 0.5 * std::atan2(2.0 * unevenness * g * wi * wj, wj * wj - wi * wi), c = std::cos(angle), s = std::sin(angle);
+			auto turn = [&](auto& a, auto& b) { const auto t = c * a - s * b; b = s * a + c * b; a = t; };
+			turn(v[i].strike, v[j].strike);
+			turn(v[i].sound[0], v[j].sound[0]);
+			turn(v[i].sound[1], v[j].sound[1]);
+		}
+	return v;
+}
+
+Stereo cymbal(int n, double vel, double, const double* P, const Expression*) {
+	const double hard = P[0], where = P[1], eta = P[2];
+	const auto design = cymbal_design(int(std::lround(P[3])), P[4] * 1e-3, P[5] * 1e-3);
+	const double L = std::pow(2.0, (CYMBAL_LOWEST - n) / 12.0);
+	// struck on the x axis: the sin partners stay still, so only the cos ones are kept
+	std::vector<double> w, a, m, strike;
+	std::vector<std::array<std::complex<double>, 2>> sound;
+	for (const auto& md : cymbal_voices(*design, where * CYMBAL_RADIUS, P[6])) {
+		if (md.omega / L > 2 * PI * CYMBAL_TOP) break;
+		w.push_back(md.omega / L);
+		a.push_back(0.6 + 0.5 * eta * md.omega / L);  // the felts and the air take a little from every mode
+		m.push_back(L * L * L);
+		strike.push_back(md.strike);
+		sound.push_back({ md.sound[0] * L, md.sound[1] * L });  // (area x frequency)
+	}
+	Instrument ins(RATE);
+	const auto p = ins.add_part(ModalModel(w, a, m, [strike](std::size_t i, const Point&) { return strike[i]; }));  // only ever asked at the strike
+	ins.set_radiator(p, std::make_shared<CymbalField>(std::move(sound)));
+	for (int c = 0; c < 2; ++c) {
+		acoustics::Microphone mic;
+		mic.position = { c ? 0.4 : -0.4, 0.3, 0.866 };
+		mic.self_noise_dba = -60.0;
+		ins.add_microphone(mic, std::size_t(c));
+	}
+	const double contact = 1.5e-3 * std::pow(0.068, hard) * (1.3 - 0.5 * vel);  // yarn 1.5 ms, stick 0.2 ms, metal 0.1 ms; harder strokes are shorter
+	ins.add<Mallet>(ins.at(p, { where * CYMBAL_RADIUS * L, 0.0, 0.0 }), 0.0, 0.004 + 0.06 * vel * vel, contact);
+	const double seconds = 6.0;
+	Stereo out = from_channels(ins.render(samples(seconds)));
+	damp(out, seconds - 0.5, 0.08);
+	scale(out, 11.0);
+	return out;
+}
+
+// ======================================================================================================
 // Clarinet: a cylindrical bore (7.5 mm radius) whose length is solved per note, a single reed, and a
 // microphone 1 m from the open end. The player's breath rises in 25 ms and falls in 30 ms.
 // Construction: the bore radius and the reed's strength (the pressure that closes it). Both move the
@@ -895,6 +1028,16 @@ const std::vector<Entry>& entries() {
 		    { { "Bow position", "of length", 0.05, 0.2, 0.1 }, { "Bow force", "x", 0.4, 2.0, 1.0 }, { "Body", "mix", 0.0, 1.0, 0.8 },
 		      { "String tension", "x", 0.8, 1.2, 1.0, true }, { "String length", "m", 0.65, 0.72, 0.69, true }, { "Body size", "x", 0.85, 1.25, 1.0, true } },
 		    "Strings C2 G2 D3 A3 on a 690 mm length, bowed; the body's resonances sit 2.6 times lower than the violin's." }, cello },
+		// last, so that the others keep their places
+		{ { "cymbal", "Cymbal", "Drums", CYMBAL_LOWEST, CYMBAL_HIGHEST, false, 6.0, false,
+		    { { "Stick hardness", "", 0.0, 1.0, 0.75 }, { "Strike radius", "of radius", 0.08, 0.97, 0.65 }, { "Metal loss", "eta", 3e-5, 3e-3, 1e-4 },
+		      { "Alloy", "", 0, 2, 0, true, "Bell bronze|Soft bronze|Brass" }, { "Edge thickness", "mm", 0.7, 2.0, 1.2, true },
+		      { "Bow height", "mm", 8.0, 45.0, 24.0, true },
+		      { "Hammering", "unevenness", 0.0, 0.03, 0.01, true } },
+		    "A thin bronze shell with a shallow bow and a raised bell, free all round: several hundred modes from finite elements along its profile. The "
+		    "key chooses the size, not a pitch: 22 inches at the lowest key down to 8 at the highest (thickness and bow are given for 22 inches and shrink with it). Strike near the middle for the bell's clear ping, "
+		    "halfway out for a ride, near the edge for its low hum. Hammering mixes neighbouring modes; at 0 the shell is flawless, and more of a gong. Two microphones. The model is linear: strokes ring and shimmer, but the swelling "
+		    "crash of a very hard one is not modelled.", false }, cymbal },
 	};
 	return e;
 }
@@ -957,6 +1100,7 @@ const Radiation& radiation(int instrument) {
 		v.push_back({ piston(0.09, {}, 3.0).normalized(), 50 * deg, "The top plate faces up and forward under the chin (a 9 cm board): omni low down, upward and forward above about 2 kHz." });
 		v.push_back({ piston(0.105, {}, 3.0).normalized(), 45 * deg, "The top plate faces up and forward (a 10.5 cm board): omni low down, upward and forward above about 1.6 kHz." });
 		v.push_back({ piston(0.22, {}, 3.0).normalized(), 10 * deg, "The top plate faces the audience (a 22 cm board): omni in the bass, forward above about 800 Hz." });
+		v.push_back({ dipole().normalized(), -25 * deg, "A thin plate with both faces open, its top tilted 25 degrees toward the listener: a dipole, loud above and below, quiet edge-on." });
 		return v;
 	}();
 	return r.at(std::size_t(instrument));

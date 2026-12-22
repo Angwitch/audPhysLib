@@ -88,7 +88,7 @@ drum.add_microphone(mic, 0);
 | `bars.hpp`        | Timoshenko beams, all end conditions, static compliance; as a part                                                                                                                                                                                                                                                                                |
 | `membranes.hpp`   | Circular membranes and air-loading.                                                                                                                                                                                                                                                                                                               |
 | `plates.hpp`      | Thin plates: circular and simply supported rectangular.                                                                                                                                                                                                                                                                                           |
-| `fem.hpp`         | Finite elements: meshing of any outline with holes; beams with varying cross-section (Timoshenko); membranes (quadratic triangles); thin plates with varying thickness, isotropic or orthotropic at any grain angle (Morley triangles); free / fixed / clamped edges, point supports, springs, masses; static compliance; radiation from the mesh |
+| `fem.hpp`         | Finite elements: meshing of any outline with holes; beams with varying cross-section (Timoshenko); membranes (quadratic triangles); thin plates with varying thickness, isotropic or orthotropic at any grain angle (Morley triangles), flat or curved into thin shells (cymbals, bells, bowls); round shells from their profile alone, to high frequencies; free / fixed / clamped edges, point supports, springs, masses; static compliance; radiation from the mesh |
 | `sparse.hpp`      | Sparse symmetric matrices, skyline L D L^T with reverse Cuthill-McKee ordering, eigenvalue counting, shift-invert Lanczos for the lowest modes                                                                                                                                                                                                    |
 | `special.hpp`     | Bessel J, Y, I, K and their zeros, Struve H                                                                                                                                                                                                                                                                                                       |
 | `fourier.hpp`     | DFT, FFT of any length, real FFT, windows, convolution                                                                                                                                                                                                                                                                                            |
@@ -98,8 +98,8 @@ drum.add_microphone(mic, 0);
 
 ## Example application: audPhys Studio
 
-`apps/daw/` is a small DAW whose seven instruments (piano, classical guitar, marimba, glockenspiel,
-timpani, clarinet, violin) are designed from the library and compiled to WebAssembly: notes are computed
+`apps/daw/` is a small DAW whose ten instruments (piano, classical guitar, marimba, glockenspiel,
+timpani, cymbal, clarinet, violin, viola, cello) are designed from the library and compiled to WebAssembly: notes are computed
 in the browser. Its stage view places the players and a stereo microphone in a room; each track reaches
 the microphone through the room's computed impulse response. A track's instrument can be swapped, and each
 instrument rebuilt (materials and sizes) while staying in tune. The demo is a string quartet; bowed and blown

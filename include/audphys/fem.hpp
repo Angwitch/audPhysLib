@@ -17,6 +17,10 @@
 //              or orthotropic (wood: different stiffness along and across the grain, grain at any
 //              angle). Morley triangles: deflection at the corners and slope across each edge's midpoint.
 //              Edges free, simply supported or clamped; supports and masses.
+//              Given a `surface`, the plate is curved: a thin shell (cymbals, bells, bowls, domed tops).
+//
+//   RoundShell a thin shell of revolution (cymbal, bell, bowl), solved on its profile alone: hundreds of
+//              modes, up to high frequencies, in well under a second.
 //
 // Accuracy: errors shrink with the element size h, as h^2 for plates and h^4 for membranes and beams
 // (straight-sided shapes). A curved outline is replaced by straight segments of length ~h, which adds an
@@ -122,6 +126,32 @@ struct PlateMaterial {
 	std::array<double, 9> bending(double h) const;
 };
 
+// Where a point of the flat mesh sits in space
+using Surface = std::function<Point(const Point&)>;
+
+// Curved plates (thin shells). The mesh stays flat, a map of the part, and `surface` carries each of its
+// points to its place in space. Cymbal, dome height f:
+//     surface = [](const Point& p) { return Point{ p.x, p.y, f(std::hypot(p.x, p.y)) }; }
+// Bell or bowl: mesh a disc or a ring, and let the distance r from its centre run along the wall:
+//     surface = [](const Point& p) { const double r = std::hypot(p.x, p.y);
+//                                    return Point{ radius(r) * p.x / r, radius(r) * p.y / r, height(r) }; }
+// Everything about the part is still asked for at points of the flat map: thickness, grain direction
+// (carried along by the map), supports, masses, and the ModalModel's points.
+//
+// Each triangle becomes a flat facet, tilted in space. It bends as before (Morley) and now also
+// stretches in its own plane (constant strain), which is what makes a dome stiffer than a flat plate.
+//     unknowns   three displacements per corner, and one slope across each edge's midpoint. The two
+//                facets at an edge turn about the same line, so they share that slope however they tilt.
+//     shape      phi_n(p) is the displacement normal to the surface: forces, strikes and pickups act
+//                along the normal (the side of +z for a surface that keeps the map's orientation).
+//                Shapes are scaled so that the largest displacement at a node, in any direction, is 1.
+//     edges      Fixed holds all three displacements, Clamped the slope as well. A Support holds, or a
+//                PointMass loads, its node in all three directions.
+//     free part  6 rigid-body modes instead of 3
+// Limits: thin walls (no shear deformation: thickness well below the radius of curvature and the
+// wavelength) and small vibrations (no cymbal crash). BaffledMesh assumes a flat part: do not use it here.
+// Choose the elements by their size in space, not on the map. Errors shrink as h^2: with elements 1/40 of
+// the diameter, a cymbal's lowest modes are within 0.3% (verification/shell_ref.py, test_fem.cpp).
 struct Plate {
 	Mesh mesh;
 	PlateMaterial material;
@@ -129,6 +159,31 @@ struct Plate {
 	std::vector<Edge> edges;     // per loop; one entry applies to all
 	std::vector<Support> supports;
 	std::vector<PointMass> masses;
+	Surface surface = {};        // empty: flat
+};
+
+// A thin shell of revolution: the profile {distance from the axis, 0, height}, turned round the axis.
+// With n waves round the axis the motion is  u(r) cos(n t)  along the profile,  v(r) sin(n t)  round the
+// axis and  w(r) cos(n t)  along the normal, so each n is a small problem along the profile (cubic elements;
+// Love-Kirchhoff shell theory with Sanders' strains). Points are given on a flat map, as for a curved
+// Plate: r = hypot(x, y) runs from `inner` (> 0: a centre hole) to `outer` along the wall. The two describe
+// the same thing: Plate is for any shape, this one for round shapes, where it is far faster.
+struct RoundShell {
+	double inner, outer;                       // [m], on the map
+	std::function<Point(double r)> profile;    // {radius, 0, height}; smooth, and defined 1% past both ends
+	PlateMaterial material;                    // isotropic
+	std::function<double(double r)> thickness; // [m]
+	Edge inner_edge = Edge::Free, outer_edge = Edge::Free;
+	std::size_t elements = 0;                  // 0: chosen from omega_max
+};
+
+// One family of modes: w(r) cos(n t), and for n > 0 its partner w(r) sin(n t) at the same frequency
+struct RoundMode {
+	std::size_t waves;                  // n
+	double omega, modal_mass;           // [rad/s], [kg] (of one partner), for a largest displacement of 1
+	double inner, step;                 // the elements' ends: inner + i step
+	std::vector<double> value, slope;   // w and dw/dr there
+	double deflection(double r) const;  // w(r); 0 off the shell
 };
 
 // Shear factors are Cowper's (1966), which depend on Poisson's ratio nu:
@@ -171,7 +226,13 @@ ModalModel modal_model(const Beam& beam, double omega_max, double eta = 0.0, boo
 ModalModel modal_model(const Membrane& membrane, double omega_max, double eta = 0.0, bool keep_rigid = false);
 ModalModel modal_model(const Plate& plate, double omega_max, double eta = 0.0, bool keep_rigid = false);
 
-// Sound from a flat FEM part lying in the plane z = origin.z, its mesh coordinates offset by origin,
+// The modes of a round shell below omega_max, lowest first (rigid-body modes and pure twisting about the
+// axis, which moves nothing along the normal, are left out), and the ModalModel made of them: both
+// partners of each, no static compliance.
+std::vector<RoundMode> round_modes(const RoundShell& shell, double omega_max);
+ModalModel modal_model(const std::vector<RoundMode>& modes, double eta = 0.0);
+
+// Sound from a flat FEM part (not a curved Plate) lying in the plane z = origin.z, its mesh coordinates offset by origin,
 // set in an infinite rigid baffle and radiating into z > origin.z (the Rayleigh integral, evaluated
 // with 6 points per triangle).
 class BaffledMesh : public acoustics::Radiator {

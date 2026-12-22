@@ -339,3 +339,160 @@ TEST(fem_extra_nodes_merge_and_meet_the_boundary) {
 	const Plate p{ m, PlateMaterial::isotropic(70e9, 0.3, 2700), constant(0.002), { Edge::Free }, { { { 0.5, 0, 0 } } }, {} };
 	CHECK(modal_model(p, 2 * PI * 200).count() > 0);
 }
+
+// ---- Curved plates ----
+// Reference frequencies: verification/shell_ref.py, thin shells of revolution solved without finite elements
+
+namespace {
+const auto bronze = PlateMaterial::isotropic(110e9, 0.34, 8700.0);
+Point dome(const Point& p) { return { p.x, p.y, 0.02 * (1.0 - (p.x * p.x + p.y * p.y) / 0.04) }; }  // rise 0.02 over radius 0.2
+// frequencies [Hz] come in pairs (cos and sin round the axis): both of pair k against the reference
+void check_pair(const ModalModel& m, std::size_t k, double hz, double tol) {
+	CHECK_NEAR(m.omega(2 * k) / (2 * PI), hz, tol);
+	CHECK_NEAR(m.omega(2 * k + 1) / (2 * PI), hz, tol);
+}
+}
+
+// A flat plate turned in space, and drawn on a map squashed to half its width: same triangles in space,
+// so the same bending modes to rounding. The grain (at an angle) must follow the map.
+TEST(fem_shell_flat_plate_anywhere_in_space) {
+	const Mesh m = triangulate({ Loop::rectangle(0.3, 0.2), {} }, 0.015);
+	Mesh map = m;
+	for (Point& p : map.nodes) p.y *= 0.5;
+	const double g = 0.5, W = 2 * PI * 900;
+	auto spruce = [](double angle) { return PlateMaterial::orthotropic(12e9, 0.9e9, 0.37, 0.72e9, 420.0, angle); };
+	const Field h = [](const Point& p) { return 0.003 + 0.004 * p.x; };
+	const Surface turned = [](const Point& p) {
+		const double x = p.x, y = 2.0 * p.y;  // unit vectors (2, 1, 2) / 3 and (-2, 2, 1) / 3
+		return Point{ 1.0 + (2 * x - 2 * y) / 3, (x + 2 * y) / 3, (2 * x + y) / 3 };
+	};
+	for (Edge e : { Edge::Free, Edge::Fixed, Edge::Clamped }) {
+		const auto flat = modal_model(Plate{ m, spruce(g), h, { e }, {}, {} }, W);
+		const auto shell = modal_model(Plate{ map, spruce(std::atan(0.5 * std::tan(g))), h, { e }, {}, {}, turned }, W);
+		CHECK(flat.count() > 3 && shell.count() == flat.count());
+		for (std::size_t k = 0; k < flat.count(); ++k) {
+			CHECK_NEAR(shell.omega(k), flat.omega(k), 1e-7);
+			CHECK_NEAR(shell.modal_mass(k), flat.modal_mass(k), 1e-5);
+			CHECK_ABS(std::abs(shell.shape(k, { 0.11, 0.035, 0 })) - std::abs(flat.shape(k, { 0.11, 0.07, 0 })), 0.0, 1e-5);
+		}
+	}
+}
+
+TEST(fem_shell_free_part_has_six_rigid_modes) {
+	// on three soft springs each way of moving as a whole becomes one slow mode, far below the first
+	// flexing one (23 Hz)
+	std::vector<Support> soft;
+	for (double t : { 0.0, 2.0, 4.0 }) soft.push_back({ { 0.1 * std::cos(t), 0.1 * std::sin(t), 0 }, 10.0 });
+	const Mesh m = triangulate({ Loop::circle(0.2), {} }, 0.02, { soft[0].at, soft[1].at, soft[2].at });
+	const auto slow = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Free }, soft, {}, dome }, 2 * PI * 15);
+	CHECK(slow.count() == 6);
+	CHECK(slow.omega(5) < 2 * PI * 3);
+	// hung loose, all six are dropped
+	CHECK(modal_model(Plate{ m, bronze, constant(0.001), { Edge::Free }, {}, {}, dome }, 2 * PI * 15).count() == 0);
+}
+
+// Bronze dome with a centre hole. Its lowest modes flex the rim, hardly raised by the curvature. The ones
+// that must stretch rise out of this range: the ring-shaped n = 0 mode from 37 Hz (flat) to 560 Hz.
+TEST(fem_shell_cymbal) {
+	const Mesh m = triangulate({ Loop::circle(0.2), { Loop::circle(0.03) } }, 0.01);
+	const auto c = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Free }, {}, {}, dome }, 2 * PI * 230);
+	const double hz[] = { 23.28, 56.17, 99.45, 152.43, 214.46 };
+	CHECK(c.count() == 10);
+	for (std::size_t k = 0; k < 5; ++k) check_pair(c, k, hz[k], 3e-3);
+}
+
+// Open tube, nu = 0: Rayleigh's modes w^2 = E h^2 / (12 rho a^4) n^2 (n^2 - 1)^2 / (n^2 + 1) (n = 2, 3), the
+// same all along the tube, and between them the first one that changes sign along it (shell_ref.py)
+TEST(fem_shell_tube) {
+	const double a = 0.05, h = 0.002, E = 110e9, rho = 8700.0;
+	auto rayleigh = [&](double n) { return std::sqrt(E * h * h / (12 * rho * a * a * a * a) * n * n * (n * n - 1) * (n * n - 1) / (n * n + 1)) / (2 * PI); };
+	const Mesh m = triangulate({ Loop::circle(a * std::exp(0.06 / a)), { Loop::circle(a) } }, 0.005);
+	const Surface wall = [&](const Point& p) { const double r = std::hypot(p.x, p.y); return Point{ a * p.x / r, a * p.y / r, -a * std::log(r / a) }; };
+	const auto t = modal_model(Plate{ m, PlateMaterial::isotropic(E, 0.0, rho), constant(h), { Edge::Free }, {}, {}, wall }, 2 * PI * 1200);
+	CHECK(t.count() == 6);
+	check_pair(t, 0, rayleigh(2), 2e-3);
+	check_pair(t, 1, 664.57, 2e-3);
+	check_pair(t, 2, rayleigh(3), 4e-3);
+}
+
+// Flared bell, clamped at its top: modes with n = 2, 3, 1, 4 waves round the lip, then n = 0 (unpaired)
+TEST(fem_shell_bell) {
+	const Mesh m = triangulate({ Loop::circle(0.13), { Loop::circle(0.03) } }, 0.005);
+	const Surface wall = [](const Point& p) {
+		const double r = std::hypot(p.x, p.y), t = (r - 0.03) / 0.1, R = 0.03 + 0.05 * t * t;
+		return Point{ R * p.x / r, R * p.y / r, -0.1 * t };
+	};
+	const auto b = modal_model(Plate{ m, bronze, constant(0.003), { Edge::Free, Edge::Clamped }, {}, {}, wall }, 2 * PI * 2300);
+	const double hz[] = { 1237.92, 1492.23, 1511.17, 2064.11 };
+	CHECK(b.count() == 9);
+	for (std::size_t k = 0; k < 4; ++k) check_pair(b, k, hz[k], 4e-3);
+	CHECK_NEAR(b.omega(8) / (2 * PI), 2169.83, 2e-3);
+}
+
+TEST(fem_shell_supports_masses_and_compliance) {
+	const Point top{ 0, 0, 0 }, p{ 0.07, 0.03, 0 };
+	const Mesh m = triangulate({ Loop::circle(0.2), {} }, 0.02, { top });
+	// a huge mass on a spring at the top of a light dome: it bounces in all three directions at sqrt(k / M)
+	const auto heavy = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Free }, { { top, 1e5 } }, { { top, 1000.0 } }, dome }, 2 * PI * 10);
+	CHECK(heavy.count() == 3);
+	for (std::size_t k = 0; k < 3; ++k) CHECK_NEAR(heavy.omega(k), 10.0, 2e-3);
+	// clamped rim: the static compliance is symmetric, and the modes' sum climbs to it from below
+	const auto held = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Clamped }, {}, {}, dome }, 2 * PI * 6000);
+	CHECK_NEAR(held.static_compliance(p, top), held.static_compliance(top, p), 1e-8);
+	double sum = 0.0;
+	for (std::size_t n = 0; n < held.count(); ++n) sum += std::pow(held.shape(n, top) / held.omega(n), 2) / held.modal_mass(n);
+	CHECK(sum < held.static_compliance(top, top) && sum > 0.85 * held.static_compliance(top, top));
+	// the clamped dome is much stiffer than the clamped disc
+	const auto disc = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Clamped }, {}, {} }, 2 * PI * 100);
+	CHECK(held.static_compliance(top, top) < 0.2 * disc.static_compliance(top, top));
+	// a surface that folds the part onto a line, or is not finite, is refused
+	auto refused = [&](Surface s) { try { modal_model(Plate{ m, bronze, constant(0.001), { Edge::Clamped }, {}, {}, s }, 1000.0); } catch (const std::invalid_argument&) { return true; } return false; };
+	CHECK(refused([](const Point& q) { return Point{ q.x, 0, 0 }; }));
+	CHECK(refused([](const Point& q) { return Point{ q.x, q.y, std::nan("") }; }));
+}
+
+// The same bronze dome and bell as above, solved on their profiles, against shell_ref.py: n waves, then the
+// frequencies [Hz] of the lowest modes with that n (0: no more to check). The bell's n = 0 mode at 2169.83 Hz is
+// pure twisting about the axis, which round_modes leaves out.
+TEST(fem_round_shell_matches_reference) {
+	struct Ref { std::size_t n; double hz[4]; };
+	auto check = [](const std::vector<RoundMode>& modes, const std::vector<Ref>& refs, double tol) {
+		for (const auto& ref : refs) {
+			std::size_t k = 0;
+			for (const auto& md : modes) {
+				if (md.waves != ref.n || k == 4 || ref.hz[k] == 0.0) continue;
+				CHECK_NEAR(md.omega / (2 * PI), ref.hz[k], tol);
+				++k;
+			}
+			CHECK(k >= 3);
+		}
+	};
+	const RoundShell cymbal{ 0.03, 0.2, [](double r) { return Point{ r, 0, 0.02 * (1.0 - r * r / 0.04) }; }, bronze, [](double) { return 0.001; } };
+	check(round_modes(cymbal, 2 * PI * 1100), { { 0, { 559.92, 585.78, 691.21, 939.64 } }, { 1, { 565.82, 612.58, 740.87, 996.69 } },
+	      { 2, { 23.28, 436.9, 626.9, 816.65 } }, { 3, { 56.17, 587.11, 712.1, 954.2 } }, { 6, { 214.46, 760.57, 1064.93, 0 } } }, 3e-4);
+	const RoundShell bell{ 0.03, 0.13, [](double r) { const double t = (r - 0.03) / 0.1; return Point{ 0.03 + 0.05 * t * t, 0, -0.1 * t }; },
+	                       bronze, [](double) { return 0.003; }, Edge::Clamped, Edge::Free };
+	check(round_modes(bell, 2 * PI * 9500), { { 0, { 4786.58, 6797.98, 9267.8, 0 } }, { 1, { 1511.17, 4634.78, 6952.81, 9471.02 } },
+	      { 2, { 1237.92, 2829.35, 6387.9, 9059.92 } }, { 4, { 2064.11, 4188.38, 7235.13, 0 } } }, 3e-4);
+}
+
+// The two descriptions of one dome give the same part: frequencies, masses and shapes
+TEST(fem_round_shell_matches_curved_plate) {
+	const auto round = modal_model(round_modes({ 0.03, 0.2, [](double r) { return dome({ r, 0, 0 }); }, bronze, [](double) { return 0.001; } }, 2 * PI * 230));
+	const Mesh m = triangulate({ Loop::circle(0.2), { Loop::circle(0.03) } }, 0.01);
+	const auto plate = modal_model(Plate{ m, bronze, constant(0.001), { Edge::Free }, {}, {}, dome }, 2 * PI * 230);
+	CHECK(round.count() == 10 && plate.count() == 10);
+	const Point p{ 0.12, 0.05, 0 };
+	for (std::size_t k = 0; k < 10; k += 2) {
+		CHECK_NEAR(plate.omega(k), round.omega(k), 3e-3);
+		// a pair's own cos and sin may be turned, but phi^2 / m summed over the pair is the part's response
+		auto response = [&](const ModalModel& mm) { return std::pow(mm.shape(k, p), 2) / mm.modal_mass(k) + std::pow(mm.shape(k + 1, p), 2) / mm.modal_mass(k + 1); };
+		CHECK_NEAR(response(plate), response(round), 0.02);
+	}
+	auto refused = [](RoundShell s) { try { round_modes(s, 1000.0); } catch (const std::invalid_argument&) { return true; } return false; };
+	const auto flat = [](double r) { return Point{ r, 0, 0 }; };
+	const auto thin = [](double) { return 0.001; };
+	CHECK(refused({ 0.0, 0.2, flat, bronze, thin }));
+	CHECK(refused({ 0.03, 0.2, flat, PlateMaterial::orthotropic(12e9, 1e9, 0.3, 1e9, 420), thin }));
+	CHECK(refused({ 0.03, 0.2, flat, bronze, [](double) { return 0.0; } }));
+}

@@ -44,6 +44,7 @@ guitar, the pitch and dynamics lines, and every construction control at both end
 | | Free square plate, 9 modes | Rayleigh-Ritz with 196 Legendre polynomials (upper bounds), and Leissa's table |
 | | Tapered spruce plate, grain at 30 degrees, simply supported, 28 modes | Rayleigh-Ritz, 400 terms; elements must sit below (lower bounds) |
 | | Rosewood bar with a smooth undercut, 10 modes | a different beam element (linear, one-point shear), 4000 and 8000 elements, extrapolated |
+| `shell_ref.py` | Curved plates: the lowest modes of a cymbal, a tube and a bell (prints the reference values used in `tests/test_fem.cpp`; no report) | thin shells of revolution, Rayleigh-Ritz with Legendre polynomials, no elements |
 | `analyze_wavs.py` | Frequencies actually present in the sample WAVs (FFT peaks), including the bowed string's pitch, both normal modes of the sympathetic strings, the air-loaded timpani's (m, 1) modes (against a self-consistent scipy solution) the clarinet's pitch and missing even harmonics, and the tuned marimba bar's 220 / 880 Hz | published specs + scipy / FEM / exact bridge equation |
 
 `dump.cpp` is a small C++ program that prints library values for the Python side to read.

@@ -137,43 +137,85 @@ private:
 	mutable std::deque<long> order;
 };
 
+// A curved plate's triangle in space: its unit normal, and its corners in its own plane
+struct Facet {
+	Point e1, e2, normal;
+	std::array<Point, 3> corner;  // (x, y) along e1, e2, from corner 0
+};
+
+double dot(const Point& a, const Point& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Point minus(const Point& a, const Point& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+Point cross(const Point& a, const Point& b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+Point unit(const Point& a) { const double L = std::sqrt(dot(a, a)); return { a.x / L, a.y / L, a.z / L }; }
+
+Facet make_facet(const Point& a, const Point& b, const Point& c) {
+	const Point ab = minus(b, a), ac = minus(c, a), n = cross(ab, ac);
+	if (!(std::sqrt(dot(n, n)) > 1e-12 * (dot(ab, ab) + dot(ac, ac)))) throw std::invalid_argument("fem::Plate: surface folds a triangle flat or is not finite");
+	Facet f;
+	f.e1 = unit(ab);
+	f.normal = unit(n);
+	f.e2 = cross(f.normal, f.e1);
+	f.corner = { Point{}, Point{ dot(ab, f.e1), 0.0, 0.0 }, Point{ dot(ac, f.e1), dot(ac, f.e2), 0.0 } };
+	return f;
+}
+
+// The deflection at a point as a weighted sum of equations: sum_i N[i] x[eq[i]], eq -1 where held
+struct Weights {
+	int n = 0;
+	long eq[12];
+	double N[12];
+	void add(long q, double w) { eq[n] = q; N[n++] = w; }
+};
+
 // Shared data behind a finite-element ModalModel (shapes, compliance)
 struct Model2D {
 	Mesh mesh;
 	std::vector<Quad6> el;
+	std::vector<Facet> facets;            // one per triangle for a curved plate, else empty
 	std::vector<long> eq;                 // dof -> equation, -1 if held
 	std::vector<std::vector<double>> u;   // per mode: value of every equation
 	std::shared_ptr<linalg::Factorization> K;
 	ColumnCache columns;
 
-	bool weights(const Point& p, std::size_t& e, double N[6]) const {
+	bool weights(const Point& p, Weights& W) const {
 		std::size_t t;
 		std::array<double, 3> b;
 		if (!mesh.locate(p, t, b)) return false;
-		e = t;
-		el[t].shape(p, N);
+		const auto& dof = el[t].dof;
+		double N[6];
+		if (facets.empty()) {
+			el[t].shape(p, N);
+			for (int i = 0; i < 6; ++i) W.add(eq[dof[i]], N[i]);
+			return true;
+		}
+		// curved: the same place in the facet's plane; a corner's deflection is normal . displacement
+		const Facet& f = facets[t];
+		const auto& c = f.corner;
+		el[t].shape({ b[0] * c[0].x + b[1] * c[1].x + b[2] * c[2].x, b[0] * c[0].y + b[1] * c[1].y + b[2] * c[2].y, 0 }, N);
+		for (int i = 0; i < 3; ++i) {
+			W.add(eq[dof[i]], N[i] * f.normal.x);
+			W.add(eq[dof[i] + 1], N[i] * f.normal.y);
+			W.add(eq[dof[i] + 2], N[i] * f.normal.z);
+		}
+		for (int i = 3; i < 6; ++i) W.add(eq[dof[i]], N[i]);
 		return true;
 	}
-	double value_at(const Vector& x, std::size_t e, const double N[6]) const {
+	static double value_at(const Vector& x, const Weights& W) {
 		double s = 0.0;
-		for (int i = 0; i < 6; ++i) { const long q = eq[el[e].dof[i]]; if (q >= 0) s += N[i] * x[std::size_t(q)]; }
+		for (int i = 0; i < W.n; ++i) if (W.eq[i] >= 0) s += W.N[i] * x[std::size_t(W.eq[i])];
 		return s;
 	}
 	double value(const Vector& x, const Point& p) const {
-		std::size_t e;
-		double N[6];
-		if (!weights(p, e, N)) return 0.0;
-		return value_at(x, e, N);
+		Weights W;
+		return weights(p, W) ? value_at(x, W) : 0.0;
 	}
 	double compliance(const Point& p, const Point& q) const {
-		std::size_t ep, eq_;
-		double Np[6], Nq[6];
-		if (!weights(p, ep, Np) || !weights(q, eq_, Nq)) return 0.0;
+		Weights Wp, Wq;
+		if (!weights(p, Wp) || !weights(q, Wq)) return 0.0;
 		double s = 0.0;
-		for (int i = 0; i < 6; ++i) {
-			const long k = eq[el[eq_].dof[i]];
-			if (k < 0 || std::abs(Nq[i]) < 1e-12) continue;  // at a node only that node's column is needed
-			s += Nq[i] * value_at(*columns.column(k, *K), ep, Np);
+		for (int i = 0; i < Wq.n; ++i) {
+			if (Wq.eq[i] < 0 || std::abs(Wq.N[i]) < 1e-12) continue;  // at a node only that node's columns are needed
+			s += Wq.N[i] * value_at(*columns.column(Wq.eq[i], *K), Wp);
 		}
 		return s;
 	}
@@ -243,15 +285,20 @@ Solved solve_modes(const SparseSymmetric& K, const SparseSymmetric& M, double om
 	return out;
 }
 
+// The first nodes * comps dofs are the nodes' displacements, comps (1 or 3) to a node
 ModalModel package2d(std::shared_ptr<Model2D> d, const SparseSymmetric& K, const SparseSymmetric& M, double omega_max,
-                     double eta, bool keep_rigid, const std::vector<std::size_t>& node_dofs) {
+                     double eta, bool keep_rigid, std::size_t comps) {
 	if (!(eta >= 0.0)) throw std::invalid_argument("fem: loss factor must be >= 0");
 	Solved s = solve_modes(K, M, omega_max, keep_rigid);
 	std::vector<double> w, a, m;
 	for (std::size_t k = 0; k < s.w.size(); ++k) {
-		// scale: largest deflection at a node = 1 (vectors arrive M-normalized: modal mass 1)
+		// scale: largest displacement at a node = 1 (vectors arrive M-normalized: modal mass 1)
 		double big = 0.0;
-		for (std::size_t nd : node_dofs) { const long q = d->eq[nd]; if (q >= 0) big = std::max(big, std::abs(s.v[k][std::size_t(q)])); }
+		for (std::size_t nd = 0; nd < d->mesh.nodes.size(); ++nd) {
+			double sq = 0.0;
+			for (std::size_t c = 0; c < comps; ++c) { const long q = d->eq[comps * nd + c]; if (q >= 0) sq += s.v[k][std::size_t(q)] * s.v[k][std::size_t(q)]; }
+			big = std::max(big, std::sqrt(sq));
+		}
 		if (!(big > 0.0)) big = 1.0;
 		for (double& x : s.v[k]) x /= big;
 		w.push_back(s.w[k]);
@@ -389,12 +436,54 @@ ModalModel modal_model(const Membrane& mem, double omega_max, double eta, bool k
 	for (const auto& sp : mem.supports)
 		if (!std::isinf(sp.stiffness)) { const long q = d->eq[node_at(msh, sp.at)]; if (q >= 0) K.add(std::size_t(q), std::size_t(q), sp.stiffness); }
 	for (const auto& pm : mem.masses) { const long q = d->eq[node_at(msh, pm.at)]; if (q >= 0) M.add(std::size_t(q), std::size_t(q), pm.mass); }
-	std::vector<std::size_t> node_dofs(nn);
-	for (std::size_t i = 0; i < nn; ++i) node_dofs[i] = i;
-	return package2d(d, K, M, omega_max, eta, keep_rigid, node_dofs);
+	return package2d(d, K, M, omega_max, eta, keep_rigid, 1);
 }
 
 // ---- Plate: Morley triangles ---------------------------------------------------------------------
+//
+// Curved plates (see Plate in fem.hpp) use the same triangle in each facet's own plane, plus stretching.
+// The slope unknown is the slope along  t x normal,  t the edge's direction from its lower- to its
+// higher-numbered node. Turning by theta about t moves the point r by theta t x r, which gives that
+// slope as -theta in any facet holding the edge: neighbours tilted differently share it as it stands.
+
+namespace {
+// Add a curved plate's triangle to K and M. Its 12 unknowns: (ux, uy, uz) at each corner, then the three
+// edge slopes. Ke, Me: the bending triangle's matrices, whose corner unknowns are deflections normal . u.
+// S: stretching stiffness, area x (force per width / strain). Mt: mass matrix of the linear functions.
+void add_facet(const Facet& f, const std::array<std::size_t, 6>& dof, const std::vector<long>& eq, const double Ke[6][6],
+               const double Me[6][6], const std::array<double, 9>& S, const double Mt[3][3], SparseSymmetric& K, SparseSymmetric& M) {
+	const double nrm[3] = { f.normal.x, f.normal.y, f.normal.z }, e1[3] = { f.e1.x, f.e1.y, f.e1.z }, e2[3] = { f.e2.x, f.e2.y, f.e2.z };
+	// bending unknown = T x (12 unknowns);  strains [e_x, e_y, g_xy] = B x (12 unknowns), constant
+	double T[6][12] = {}, B[3][12] = {};
+	const auto& c = f.corner;
+	const double area2 = c[1].x * c[2].y;
+	for (std::size_t i = 0; i < 3; ++i) {
+		const Point &p = c[(i + 1) % 3], &q = c[(i + 2) % 3];
+		const double Nx = (p.y - q.y) / area2, Ny = (q.x - p.x) / area2;  // slopes of corner i's linear function
+		for (std::size_t r = 0; r < 3; ++r) {
+			T[i][3 * i + r] = nrm[r];
+			B[0][3 * i + r] = Nx * e1[r];
+			B[1][3 * i + r] = Ny * e2[r];
+			B[2][3 * i + r] = Ny * e1[r] + Nx * e2[r];
+		}
+		T[3 + i][9 + i] = 1.0;
+	}
+	for (std::size_t i = 0; i < 12; ++i) {
+		const long qi = eq[i < 9 ? dof[i / 3] + i % 3 : dof[i - 6]];
+		if (qi < 0) continue;
+		for (std::size_t j = 0; j <= i; ++j) {
+			const long qj = eq[j < 9 ? dof[j / 3] + j % 3 : dof[j - 6]];
+			if (qj < 0) continue;
+			const std::size_t bi = i < 9 ? i / 3 : i - 6, bj = j < 9 ? j / 3 : j - 6;  // the one bending unknown each feeds
+			double k = T[bi][i] * Ke[bi][bj] * T[bj][j], m = T[bi][i] * Me[bi][bj] * T[bj][j];
+			for (std::size_t r = 0; r < 3; ++r) for (std::size_t s = 0; s < 3; ++s) k += B[r][i] * S[3 * r + s] * B[s][j];
+			if (i < 9) m += Mt[bi][bj] * (e1[i % 3] * e1[j % 3] + e2[i % 3] * e2[j % 3]);  // (j <= i: a corner too)
+			K.add(std::size_t(qi), std::size_t(qj), k);
+			M.add(std::size_t(qi), std::size_t(qj), m);
+		}
+	}
+}
+}
 
 ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_rigid) {
 	require(static_cast<bool>(pl.thickness), "fem::Plate: needs a thickness");
@@ -407,17 +496,23 @@ ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_
 	const std::size_t nn = msh.nodes.size();
 	Edges edges;
 	for (const auto& t : msh.triangles) for (int k = 0; k < 3; ++k) edges.of(t[k], t[(k + 1) % 3]);
-	const std::size_t ndof = nn + edges.list.size();
+	const bool curved = static_cast<bool>(pl.surface);
+	const std::size_t comps = curved ? 3 : 1;  // displacements per node
+	const std::size_t ne = comps * nn;         // the edges' slopes follow the nodes' displacements
+	const std::size_t ndof = ne + edges.list.size();
+	std::vector<Point> place;                  // the nodes in space
+	if (curved) for (const Point& p : msh.nodes) place.push_back(pl.surface(p));
 
 	std::vector<char> held(ndof, 0);
 	const auto bc = loop_edges(pl.edges, msh);
 	for (std::size_t k = 0; k < msh.boundary_edges.size(); ++k) {
 		const Edge c = bc[std::size_t(msh.edge_loop[k])];
 		const auto& e = msh.boundary_edges[k];
-		if (c != Edge::Free) held[e[0]] = held[e[1]] = 1;
-		if (c == Edge::Clamped) held[nn + edges.of(e[0], e[1])] = 1;
+		if (c != Edge::Free) for (std::size_t i = 0; i < comps; ++i) held[comps * e[0] + i] = held[comps * e[1] + i] = 1;
+		if (c == Edge::Clamped) held[ne + edges.of(e[0], e[1])] = 1;
 	}
-	for (const auto& sp : pl.supports) if (std::isinf(sp.stiffness)) held[node_at(msh, sp.at)] = 1;
+	for (const auto& sp : pl.supports)
+		if (std::isinf(sp.stiffness)) for (std::size_t i = 0; i < comps; ++i) held[comps * node_at(msh, sp.at) + i] = 1;
 	d->eq.assign(ndof, -1);
 	long neq = 0;
 	for (std::size_t i = 0; i < ndof; ++i) if (!held[i]) d->eq[i] = neq++;
@@ -425,17 +520,28 @@ ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_
 	SparseSymmetric K{ std::size_t(neq) }, M{ std::size_t(neq) };
 	for (const auto& t : msh.triangles) {
 		Quad6 e;
-		const Point &a = msh.nodes[t[0]], &b = msh.nodes[t[1]], &c = msh.nodes[t[2]];
+		const Point &A0 = msh.nodes[t[0]], &B0 = msh.nodes[t[1]], &C0 = msh.nodes[t[2]];  // on the map
+		PlateMaterial mt = pl.material;
+		std::array<Point, 3> v{ A0, B0, C0 };  // in the triangle's own plane
+		if (curved) {
+			const Facet f = make_facet(place[t[0]], place[t[1]], place[t[2]]);
+			v = f.corner;
+			// the grain is drawn on the map: carry its direction to the facet
+			const double det = (B0.x - A0.x) * (C0.y - A0.y) - (C0.x - A0.x) * (B0.y - A0.y), gx = std::cos(mt.angle), gy = std::sin(mt.angle);
+			const double r = (gx * (C0.y - A0.y) - gy * (C0.x - A0.x)) / det, s = (gy * (B0.x - A0.x) - gx * (B0.y - A0.y)) / det;
+			mt.angle = std::atan2(s * v[2].y, r * v[1].x + s * v[2].x);
+			d->facets.push_back(f);
+		}
+		const Point &a = v[0], &b = v[1], &c = v[2];
 		e.xc = (a.x + b.x + c.x) / 3; e.yc = (a.y + b.y + c.y) / 3;
 		e.s = std::sqrt(std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)));
 		double F[6][6];
-		const Point* v[3] = { &a, &b, &c };
-		for (int i = 0; i < 3; ++i) Quad6::mono((v[i]->x - e.xc) / e.s, (v[i]->y - e.yc) / e.s, F[i]);
-		for (int k = 0; k < 3; ++k) {
+		for (std::size_t i = 0; i < 3; ++i) Quad6::mono((v[i].x - e.xc) / e.s, (v[i].y - e.yc) / e.s, F[i]);
+		for (std::size_t k = 0; k < 3; ++k) {
 			// slope across edge (t[k], t[k+1]) at its midpoint, along the edge's global normal
-			std::size_t g0 = t[k], g1 = t[(k + 1) % 3];
-			if (g0 > g1) std::swap(g0, g1);
-			const Point &p0 = msh.nodes[g0], &p1 = msh.nodes[g1];
+			std::size_t g0 = k, g1 = (k + 1) % 3;
+			if (t[g0] > t[g1]) std::swap(g0, g1);
+			const Point &p0 = v[g0], &p1 = v[g1];
 			const double L = std::hypot(p1.x - p0.x, p1.y - p0.y), tx = (p1.x - p0.x) / L, ty = (p1.y - p0.y) / L;
 			const double nx = ty, ny = -tx;
 			const double u = (0.5 * (p0.x + p1.x) - e.xc) / e.s, w = (0.5 * (p0.y + p1.y) - e.yc) / e.s;
@@ -443,46 +549,244 @@ ModalModel modal_model(const Plate& pl, double omega_max, double eta, bool keep_
 			for (int j = 0; j < 6; ++j) F[3 + k][j] = row[j] / e.s;
 		}
 		e.invert(F);
-		e.dof = { t[0], t[1], t[2], nn + edges.of(t[0], t[1]), nn + edges.of(t[1], t[2]), nn + edges.of(t[2], t[0]) };
+		e.dof = { comps * t[0], comps * t[1], comps * t[2], ne + edges.of(t[0], t[1]), ne + edges.of(t[1], t[2]), ne + edges.of(t[2], t[0]) };
 		const double A = 0.5 * e.s * e.s;
 		double B[3][6];
 		e.curvature(B);
-		std::array<double, 9> Dint{};
-		double Me[6][6] = {};
+		std::array<double, 9> Dint{}, Sint{};  // bending and stretching stiffness, integrated
+		double Me[6][6] = {}, Mt[3][3] = {};   // mass moving across the triangle, and along it
 		for (const auto& q : triangle_rule()) {
 			const Point p{ q.l1 * a.x + q.l2 * b.x + q.l3 * c.x, q.l1 * a.y + q.l2 * b.y + q.l3 * c.y, 0 };
-			const double h = pl.thickness(p);
+			const double h = pl.thickness({ q.l1 * A0.x + q.l2 * B0.x + q.l3 * C0.x, q.l1 * A0.y + q.l2 * B0.y + q.l3 * C0.y, 0 });
 			require(positive(h), "fem::Plate: thickness must be > 0 everywhere");
-			const auto D = pl.material.bending(h);
-			for (int i = 0; i < 9; ++i) Dint[std::size_t(i)] += q.w * A * D[std::size_t(i)];
+			const auto D = mt.bending(h);
+			for (std::size_t i = 0; i < 9; ++i) { Dint[i] += q.w * A * D[i]; Sint[i] += q.w * A * D[i] * 12.0 / (h * h); }
 			double N[6];
 			e.shape(p, N);
 			const double wm = q.w * A * pl.material.density * h;
 			for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Me[i][j] += wm * N[i] * N[j];
+			const double l[3] = { q.l1, q.l2, q.l3 };
+			for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) Mt[i][j] += wm * l[i] * l[j];
 		}
 		double Ke[6][6] = {};
 		for (int i = 0; i < 6; ++i)
 			for (int j = 0; j < 6; ++j)
 				for (int r = 0; r < 3; ++r)
 					for (int s = 0; s < 3; ++s) Ke[i][j] += B[r][i] * Dint[std::size_t(3 * r + s)] * B[s][j];
-		for (int i = 0; i < 6; ++i) {
-			const long qi = d->eq[e.dof[i]];
-			if (qi < 0) continue;
-			for (int j = 0; j <= i; ++j) {
-				const long qj = d->eq[e.dof[j]];
-				if (qj < 0) continue;
-				K.add(std::size_t(qi), std::size_t(qj), Ke[i][j]);
-				M.add(std::size_t(qi), std::size_t(qj), Me[i][j]);
+		if (curved) add_facet(d->facets.back(), e.dof, d->eq, Ke, Me, Sint, Mt, K, M);
+		else
+			for (int i = 0; i < 6; ++i) {
+				const long qi = d->eq[e.dof[i]];
+				if (qi < 0) continue;
+				for (int j = 0; j <= i; ++j) {
+					const long qj = d->eq[e.dof[j]];
+					if (qj < 0) continue;
+					K.add(std::size_t(qi), std::size_t(qj), Ke[i][j]);
+					M.add(std::size_t(qi), std::size_t(qj), Me[i][j]);
+				}
 			}
-		}
 		d->el.push_back(e);
 	}
 	for (const auto& sp : pl.supports)
-		if (!std::isinf(sp.stiffness)) { const long q = d->eq[node_at(msh, sp.at)]; if (q >= 0) K.add(std::size_t(q), std::size_t(q), sp.stiffness); }
-	for (const auto& pm : pl.masses) { const long q = d->eq[node_at(msh, pm.at)]; if (q >= 0) M.add(std::size_t(q), std::size_t(q), pm.mass); }
-	std::vector<std::size_t> node_dofs(nn);
-	for (std::size_t i = 0; i < nn; ++i) node_dofs[i] = i;
-	return package2d(d, K, M, omega_max, eta, keep_rigid, node_dofs);
+		if (!std::isinf(sp.stiffness))
+			for (std::size_t i = 0; i < comps; ++i) { const long q = d->eq[comps * node_at(msh, sp.at) + i]; if (q >= 0) K.add(std::size_t(q), std::size_t(q), sp.stiffness); }
+	for (const auto& pm : pl.masses)
+		for (std::size_t i = 0; i < comps; ++i) { const long q = d->eq[comps * node_at(msh, pm.at) + i]; if (q >= 0) M.add(std::size_t(q), std::size_t(q), pm.mass); }
+	return package2d(d, K, M, omega_max, eta, keep_rigid, comps);
+}
+
+// ---- Shell of revolution: cubic elements along the profile ------------------------------------------
+//
+// Unknowns: u, v, w and their slopes d/dr at each element end (Hermite cubics). With s the length along the
+// profile, ' = d/ds, k the profile's curvature, R the distance from the axis, N the radial part of the
+// unit normal (-z', R'), and cos / sin (n t) taken out:
+//     stretching    e_s = u' - k w,   e_t = (R' u + n v + N w) / R,   g = v' - (n u + R' v) / R
+//     turning       b_s = w' + k u,   b_t = -(n w + N v) / R
+//     curvature     k_s = -b_s',      k_t = -(n b_t + R' b_s) / R,
+//                   k_st = -(b_t' - (n b_s + R' b_t) / R) + (N / R + k) (v' + (R' v + n u) / R) / 2
+// (the last term is Sanders': without it a rigid tilt would count as twisting).
+
+namespace {
+struct Profile {  // the wall at one point: derivatives with respect to s, and ds/dr
+	double R, dR, N, dN, k, dk, speed, dspeed;
+};
+Profile profile_at(const RoundShell& sh, double r) {
+	const double d = 1e-3 * (sh.outer - sh.inner);
+	double R[5], Z[5];
+	for (int i = 0; i < 5; ++i) { const Point p = sh.profile(r + (i - 2) * d); R[i] = p.x; Z[i] = p.z; }
+	auto curvature = [&](int i) {  // from three points round i
+		const double r1 = (R[i + 1] - R[i - 1]) / (2 * d), z1 = (Z[i + 1] - Z[i - 1]) / (2 * d);
+		const double r2 = (R[i + 1] - 2 * R[i] + R[i - 1]) / (d * d), z2 = (Z[i + 1] - 2 * Z[i] + Z[i - 1]) / (d * d);
+		const double sp = std::hypot(r1, z1);
+		return (r1 * z2 - z1 * r2) / (sp * sp * sp);
+	};
+	const double r1 = (R[3] - R[1]) / (2 * d), z1 = (Z[3] - Z[1]) / (2 * d);
+	const double r2 = (R[3] - 2 * R[2] + R[1]) / (d * d), z2 = (Z[3] - 2 * Z[2] + Z[1]) / (d * d);
+	Profile p;
+	p.speed = std::hypot(r1, z1);
+	require(positive(p.speed) && positive(R[2]), "fem::RoundShell: the profile must be finite, moving, and off the axis");
+	p.dspeed = (r1 * r2 + z1 * z2) / p.speed;  // d(speed)/dr
+	p.R = R[2];
+	p.dR = r1 / p.speed;
+	p.N = -z1 / p.speed;
+	p.k = curvature(2);
+	p.dN = -p.k * p.dR;
+	p.dk = (curvature(3) - curvature(1)) / (2 * d) / p.speed;
+	return p;
+}
+}
+
+std::vector<RoundMode> round_modes(const RoundShell& sh, double omega_max) {
+	require(positive(sh.inner) && sh.outer > sh.inner && std::isfinite(sh.outer), "fem::RoundShell: need 0 < inner < outer");
+	require(static_cast<bool>(sh.profile) && static_cast<bool>(sh.thickness), "fem::RoundShell: needs a profile and a thickness");
+	check_material(sh.material);
+	check_common(omega_max, 0.0, {}, {});
+	const double E = sh.material.Ex, nu = sh.material.nu_xy, rho = sh.material.density;
+	require(sh.material.Ey == E && std::abs(sh.material.Gxy * 2.0 * (1.0 + nu) - E) < 1e-9 * E, "fem::RoundShell: the material must be isotropic");
+
+	double length = 0.0, thinnest = 1e300, widest = 0.0;
+	for (int i = 0; i < 200; ++i) {
+		const double r = sh.inner + (i + 0.5) / 200.0 * (sh.outer - sh.inner), h = sh.thickness(r);
+		require(positive(h), "fem::RoundShell: thickness must be > 0 everywhere");
+		const Profile p = profile_at(sh, r);
+		length += p.speed * (sh.outer - sh.inner) / 200.0;
+		thinnest = std::min(thinnest, h);
+		widest = std::max(widest, p.R);
+	}
+	const double bend = thinnest * std::sqrt(E / (12.0 * (1.0 - nu * nu) * rho));  // flat plate: w = bend k^2
+	std::size_t ne = sh.elements;  // 10 to a bending wavelength at omega_max, at least 60
+	if (ne == 0) ne = std::max<std::size_t>(60, std::size_t(std::ceil(10.0 * length * std::sqrt(omega_max / bend) / (2 * PI))));
+	const double step = (sh.outer - sh.inner) / double(ne);
+
+	// what does not depend on n, at 4 Gauss points per element
+	struct Station { Profile p; double h, weight, H[4], H1[4], H2[4]; };  // H: value, slope at each end; d/ds, d2/ds2
+	std::vector<double> g, gw;
+	gauss_legendre_nodes(4, g, gw);
+	std::vector<Station> stations;
+	for (std::size_t e = 0; e < ne; ++e)
+		for (std::size_t i = 0; i < g.size(); ++i) {
+			const double x = 0.5 * (g[i] + 1.0), r = sh.inner + (double(e) + x) * step;
+			Station s;
+			s.p = profile_at(sh, r);
+			s.h = sh.thickness(r);
+			require(positive(s.h), "fem::RoundShell: thickness must be > 0 everywhere");
+			s.weight = 0.5 * gw[i] * step * s.p.speed * s.p.R;
+			const double H[4] = { 1 - 3 * x * x + 2 * x * x * x, step * (x - 2 * x * x + x * x * x), 3 * x * x - 2 * x * x * x, step * (x * x * x - x * x) };
+			const double D[4] = { (6 * x * x - 6 * x) / step, 1 - 4 * x + 3 * x * x, (6 * x - 6 * x * x) / step, 3 * x * x - 2 * x };
+			const double DD[4] = { (12 * x - 6) / (step * step), (6 * x - 4) / step, (6 - 12 * x) / (step * step), (6 * x - 2) / step };
+			for (int j = 0; j < 4; ++j) {
+				const double sp = s.p.speed;
+				s.H[j] = H[j];
+				s.H1[j] = D[j] / sp;
+				s.H2[j] = DD[j] / (sp * sp) - D[j] * s.p.dspeed / (sp * sp * sp);
+			}
+			stations.push_back(s);
+		}
+
+	std::vector<RoundMode> out;
+	for (std::size_t waves = 0;; ++waves) {
+		const double n = double(waves);
+		// unknown 6 i + 2 c + d: end i, component c (u, v, w), d = 0 value, 1 slope
+		std::vector<char> held(6 * (ne + 1), 0);
+		auto hold = [&](Edge edge, std::size_t i) {
+			if (edge != Edge::Free) held[6 * i] = held[6 * i + 2] = held[6 * i + 4] = 1;
+			if (edge == Edge::Clamped) held[6 * i + 5] = 1;
+		};
+		hold(sh.inner_edge, 0);
+		hold(sh.outer_edge, ne);
+		if (waves == 0) for (std::size_t i = 0; i <= ne; ++i) held[6 * i + 2] = held[6 * i + 3] = 1;  // no twisting
+		std::vector<long> eq(held.size(), -1);
+		long neq = 0;
+		for (std::size_t i = 0; i < held.size(); ++i) if (!held[i]) eq[i] = neq++;
+		SparseSymmetric K{ std::size_t(neq) }, M{ std::size_t(neq) };
+		const double round = waves == 0 ? 2.0 * PI : PI;  // integral of cos^2 (n t)
+		for (std::size_t e = 0; e < ne; ++e) {
+			double Ke[12][12] = {}, Me[12][12] = {};
+			for (std::size_t q = 0; q < g.size(); ++q) {
+				const Station& s = stations[e * g.size() + q];
+				const Profile& p = s.p;
+				const double R = p.R;
+				double B[6][12] = {};  // e_s, e_t, g, k_s, k_t, k_st
+				for (std::size_t j = 0; j < 4; ++j) {
+					const std::size_t U = (j / 2) * 6 + j % 2, V = U + 2, W = U + 4;
+					const double H = s.H[j], H1 = s.H1[j], H2 = s.H2[j], mix = 0.5 * (p.N / R + p.k);
+					B[0][U] = H1;               B[0][W] = -p.k * H;
+					B[1][U] = p.dR / R * H;     B[1][V] = n / R * H;            B[1][W] = p.N / R * H;
+					B[2][U] = -n / R * H;       B[2][V] = H1 - p.dR / R * H;
+					const double bsU = p.k * H, bsW = H1, btV = -p.N / R * H, btW = -n / R * H;
+					const double dbsU = p.k * H1 + p.dk * H, dbsW = H2;
+					const double dbtV = -p.N / R * H1 - (p.dN / R - p.N * p.dR / (R * R)) * H, dbtW = -n / R * H1 + n * p.dR / (R * R) * H;
+					B[3][U] = -dbsU;            B[3][W] = -dbsW;
+					B[4][U] = -p.dR / R * bsU;  B[4][V] = -n / R * btV;         B[4][W] = -(n * btW + p.dR * bsW) / R;
+					B[5][U] = n / R * bsU + mix * n / R * H;
+					B[5][V] = -dbtV + p.dR / R * btV + mix * (H1 + p.dR / R * H);
+					B[5][W] = -dbtW + (n * bsW + p.dR * btW) / R;
+				}
+				const double C = round * s.weight * E * s.h / (1.0 - nu * nu), D = C * s.h * s.h / 12.0, m = round * s.weight * rho * s.h;
+				for (std::size_t i = 0; i < 12; ++i)
+					for (std::size_t j = 0; j <= i; ++j) {
+						auto energy = [&](int a) {
+							return B[a][i] * B[a][j] + B[a + 1][i] * B[a + 1][j] + nu * (B[a][i] * B[a + 1][j] + B[a + 1][i] * B[a][j])
+							       + 0.5 * (1.0 - nu) * B[a + 2][i] * B[a + 2][j];
+						};
+						Ke[i][j] += C * energy(0) + D * energy(3);
+						if ((i % 6) / 2 == (j % 6) / 2) Me[i][j] += m * s.H[2 * (i / 6) + i % 2] * s.H[2 * (j / 6) + j % 2];
+					}
+			}
+			for (std::size_t i = 0; i < 12; ++i)
+				for (std::size_t j = 0; j <= i; ++j) {
+					const long a = eq[6 * e + i], b = eq[6 * e + j];
+					if (a < 0 || b < 0) continue;
+					K.add(std::size_t(a), std::size_t(b), Ke[i][j]);
+					M.add(std::size_t(a), std::size_t(b), Me[i][j]);
+				}
+		}
+		const Solved s = solve_modes(K, M, omega_max, false);
+		for (std::size_t k = 0; k < s.w.size(); ++k) {
+			auto x = [&](std::size_t i) { return eq[i] < 0 ? 0.0 : s.v[k][std::size_t(eq[i])]; };
+			double big = 0.0;
+			for (std::size_t i = 0; i <= ne; ++i) big = std::max({ big, std::hypot(x(6 * i), x(6 * i + 4)), std::abs(x(6 * i + 2)) });
+			RoundMode md{ waves, s.w[k], 1.0 / (big * big), sh.inner, step, {}, {} };
+			for (std::size_t i = 0; i <= ne; ++i) { md.value.push_back(x(6 * i + 4) / big); md.slope.push_back(x(6 * i + 5) / big); }
+			out.push_back(std::move(md));
+		}
+		// Curvature lets a few waves cost more than many, so an empty n does not end the search by itself:
+		// go on until bending alone, at half its real strength, puts n waves above omega_max
+		if (s.w.empty() && waves >= 2 && 0.5 * bend * (n * n - 1.0) / (widest * widest) > omega_max) break;
+	}
+	std::sort(out.begin(), out.end(), [](const RoundMode& a, const RoundMode& b) { return a.omega < b.omega; });
+	return out;
+}
+
+double RoundMode::deflection(double r) const {
+	const double x = (r - inner) / step, last = double(value.size() - 1);
+	if (!(x >= -1e-9 && x <= last + 1e-9)) return 0.0;
+	const std::size_t i = std::min(std::size_t(std::max(x, 0.0)), value.size() - 2);
+	const double t = x - double(i);
+	return value[i] * (1 - 3 * t * t + 2 * t * t * t) + slope[i] * step * (t - 2 * t * t + t * t * t)
+	       + value[i + 1] * (3 * t * t - 2 * t * t * t) + slope[i + 1] * step * (t * t * t - t * t);
+}
+
+ModalModel modal_model(const std::vector<RoundMode>& modes, double eta) {
+	require(eta >= 0.0 && std::isfinite(eta), "fem: loss factor must be >= 0");
+	struct Part { std::shared_ptr<const std::vector<RoundMode>> modes; std::vector<std::pair<std::size_t, bool>> which; };  // (mode, sin partner)
+	auto part = std::make_shared<Part>();
+	part->modes = std::make_shared<const std::vector<RoundMode>>(modes);
+	std::vector<double> w, a, m;
+	for (std::size_t k = 0; k < modes.size(); ++k)
+		for (bool sine : { false, true }) {
+			if (sine && modes[k].waves == 0) continue;
+			part->which.push_back({ k, sine });
+			w.push_back(modes[k].omega);
+			a.push_back(0.5 * eta * modes[k].omega);
+			m.push_back(modes[k].modal_mass);
+		}
+	return ModalModel(std::move(w), std::move(a), std::move(m), [part](std::size_t i, const Point& p) {
+		const auto [k, sine] = part->which[i];
+		const RoundMode& md = (*part->modes)[k];
+		const double turn = double(md.waves) * std::atan2(p.y, p.x);
+		return md.deflection(std::hypot(p.x, p.y)) * (sine ? std::sin(turn) : std::cos(turn));
+	});
 }
 
 // ---- Beam: 3-node Timoshenko elements --------------------------------------------------------------

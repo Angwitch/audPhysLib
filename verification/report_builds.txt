@@ -110,3 +110,18 @@ Cello             String length       0.72:   36   +1.4 ct   48   -1.4 ct   61  
 Cello             Body size           0.85:   36   +3.2 ct   48   +2.4 ct   61   -0.2 ct   74   -0.2 ct
 Cello             Body size           1.25:   36   -0.5 ct   48   +0.0 ct   61   -0.2 ct   74   +0.1 ct
 worst 5.3 cents
+
+# Cymbal, added 2026-12-22 (the keys choose a size: no pitch to check)
+Cymbal (48-65)
+  note  48  (unpitched)  peak 0.352   1691 ms for 6.0 s
+  note  53  (unpitched)  peak 0.305   1040 ms for 6.0 s
+  note  59  (unpitched)  peak 0.292    747 ms for 6.0 s
+  note  65  (unpitched)  peak 0.309    535 ms for 6.0 s
+Cymbal            Alloy                  1:   48 (peak 0.30)   53 (peak 0.28)   59 (peak 0.35)   65 (peak 0.37)
+Cymbal            Alloy                  2:   48 (peak 0.30)   53 (peak 0.30)   59 (peak 0.28)   65 (peak 0.35)
+Cymbal            Edge thickness       0.7:   48 (peak 0.51)   53 (peak 0.51)   59 (peak 0.66)   65 (peak 0.64)
+Cymbal            Edge thickness         2:   48 (peak 0.19)   53 (peak 0.17)   59 (peak 0.18)   65 (peak 0.19)
+Cymbal            Bow height             8:   48 (peak 0.28)   53 (peak 0.26)   59 (peak 0.25)   65 (peak 0.29)
+Cymbal            Bow height            45:   48 (peak 0.25)   53 (peak 0.27)   59 (peak 0.33)   65 (peak 0.50)
+Cymbal            Hammering              0:   48 (peak 0.25)   53 (peak 0.25)   59 (peak 0.28)   65 (peak 0.27)
+Cymbal            Hammering           0.03:   48 (peak 0.33)   53 (peak 0.30)   59 (peak 0.31)   65 (peak 0.34)

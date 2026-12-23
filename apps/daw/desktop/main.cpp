@@ -101,7 +101,7 @@ std::string narrow(const wchar_t* w) {
 	WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
 	return s;
 }
-std::string file_dialog(void* owner, bool save, const std::string& name, const std::string& what, const std::string& ext) {
+std::string file_dialog(void* owner, bool save, bool many, const std::string& name, const std::string& what, const std::string& ext) {
 	// filter: "<what> (*.ext)\0*.ext\0All files\0*.*\0\0"
 	std::wstring filter = widen(what + " (*." + ext + ")");
 	filter.push_back(L'\0');
@@ -112,7 +112,7 @@ std::string file_dialog(void* owner, bool save, const std::string& name, const s
 	filter += L"*.*";
 	filter.push_back(L'\0');
 	std::wstring file = widen(name);
-	file.resize(32768, L'\0');
+	file.resize(many ? 262144 : 32768, L'\0');  // room for many names
 	const std::wstring def = widen(ext);
 	OPENFILENAMEW o{};
 	o.lStructSize = sizeof o;
@@ -121,15 +121,21 @@ std::string file_dialog(void* owner, bool save, const std::string& name, const s
 	o.lpstrFile = file.data();
 	o.nMaxFile = static_cast<DWORD>(file.size());
 	o.lpstrDefExt = def.c_str();
-	o.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+	o.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST) | (many ? OFN_ALLOWMULTISELECT | OFN_EXPLORER : 0);
 	if (!(save ? GetSaveFileNameW(&o) : GetOpenFileNameW(&o))) {
 		if (CommDlgExtendedError()) throw std::runtime_error("the file dialog could not open");
 		return "";
 	}
-	return narrow(file.c_str());
+	if (!many) return narrow(file.c_str());
+	// several: the folder, then each name, all ending in \0; one: its whole path
+	const std::string first = narrow(file.c_str());
+	std::string all;
+	for (const wchar_t* p = file.c_str() + std::wcslen(file.c_str()) + 1; *p; p += std::wcslen(p) + 1)
+		all += (all.empty() ? "" : "\n") + first + (first.back() == '\\' ? "" : "\\") + narrow(p);
+	return all.empty() ? first : all;
 }
 #elif defined(AUDPHYS_GTK)
-std::string file_dialog(void* owner, bool save, const std::string& name, const std::string& what, const std::string& ext) {
+std::string file_dialog(void* owner, bool save, bool many, const std::string& name, const std::string& what, const std::string& ext) {
 	GtkFileChooserNative* d = gtk_file_chooser_native_new(save ? "Save" : "Open", GTK_WINDOW(owner),
 		save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN, save ? "_Save" : "_Open", "_Cancel");
 	GtkFileChooser* chooser = GTK_FILE_CHOOSER(d);
@@ -143,6 +149,7 @@ std::string file_dialog(void* owner, bool save, const std::string& name, const s
 		gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
 #endif
 	}
+	gtk_file_chooser_set_select_multiple(chooser, many ? TRUE : FALSE);
 	// wait for the answer in a loop of our own: the page's call returns once the dialog closes
 	struct Wait { GMainLoop* loop; int response; } wait{g_main_loop_new(nullptr, FALSE), GTK_RESPONSE_CANCEL};
 	g_signal_connect(d, "response", G_CALLBACK(+[](GtkNativeDialog*, int response, gpointer p) {
@@ -155,7 +162,22 @@ std::string file_dialog(void* owner, bool save, const std::string& name, const s
 	g_main_loop_run(wait.loop);
 	g_main_loop_unref(wait.loop);
 	std::string path;
-	if (wait.response == GTK_RESPONSE_ACCEPT) {
+	if (wait.response == GTK_RESPONSE_ACCEPT && many) {
+		auto add = [&path](char* p) { if (p) { path += (path.empty() ? "" : "\n") + std::string(p); g_free(p); } };
+#if GTK_MAJOR_VERSION >= 4
+		GListModel* files = gtk_file_chooser_get_files(chooser);
+		for (guint k = 0; k < g_list_model_get_n_items(files); ++k) {
+			GFile* f = G_FILE(g_list_model_get_item(files, k));
+			add(g_file_get_path(f));
+			g_object_unref(f);
+		}
+		g_object_unref(files);
+#else
+		GSList* files = gtk_file_chooser_get_filenames(chooser);
+		for (GSList* f = files; f; f = f->next) add(static_cast<char*>(f->data));
+		g_slist_free(files);
+#endif
+	} else if (wait.response == GTK_RESPONSE_ACCEPT) {
 #if GTK_MAJOR_VERSION >= 4
 		GFile* f = gtk_file_chooser_get_file(chooser);
 		char* p = f ? g_file_get_path(f) : nullptr;
@@ -171,7 +193,7 @@ std::string file_dialog(void* owner, bool save, const std::string& name, const s
 	return path;
 }
 #else
-std::string file_dialog(void*, bool, const std::string&, const std::string&, const std::string&) {
+std::string file_dialog(void*, bool, bool, const std::string&, const std::string&, const std::string&) {
 	throw std::runtime_error("file dialogs are not available in this build yet");
 }
 #endif
@@ -201,6 +223,8 @@ int run(bool self_test, bool devtools) {
 		std::filesystem::remove_all(scratch, ec);
 		std::filesystem::create_directories(scratch);
 		bridge::set_data_dir(scratch);
+	} else {
+		bridge::keep_renders(bridge::engine_id());
 	}
 	webview::webview w(devtools, nullptr);
 	w.set_title("audPhys Studio");
@@ -229,8 +253,10 @@ int run(bool self_test, bool devtools) {
 	async("audphysRender", bridge::render);
 	async("audphysRoom", bridge::room);
 	async("audphysPattern", bridge::pattern);
+	async("audphysFileReadPart", bridge::file_read_part);
 	// Quick calls answer at once
 	w.bind("audphysCatalogue", [](const std::string& req) { return bridge::catalogue(req); });
+	w.bind("audphysEngine", [](const std::string&) { return bridge::quote(bridge::engine_id()); });
 	w.bind("audphysThreads", [threads](const std::string&) { return std::to_string(threads); });
 	w.bind("audphysStoreLoad", [](const std::string& req) {
 		try { return bridge::store_load(req); } catch (const std::exception&) { return std::string("{}"); }
@@ -253,14 +279,16 @@ int run(bool self_test, bool devtools) {
 			w.resolve(id, status, out);
 		}, nullptr);
 	};
-	// audphysFileDialog("save" | "open", suggested name, what the files are, extension) -> path or ""
+	// audphysFileDialog("save" | "open", suggested name, what the files are, extension) -> path or "";
+	// "open-many" lets several files be chosen: their paths, one per line
 	on_window("audphysFileDialog", [](webview::webview& w, const std::string& req) {
 		const bridge::Value a = bridge::parse(req);
 		const auto window = w.window();
-		return bridge::quote(file_dialog(window.ok() ? window.value() : nullptr, a.at(0).text == "save", a.at(1).text, a.at(2).text, a.at(3).text));
+		return bridge::quote(file_dialog(window.ok() ? window.value() : nullptr, a.at(0).text == "save", a.at(0).text == "open-many", a.at(1).text, a.at(2).text, a.at(3).text));
 	});
 	on_window("audphysFileWrite", [](webview::webview&, const std::string& req) { return bridge::file_write(req); });
 	on_window("audphysFileRead", [](webview::webview&, const std::string& req) { return bridge::file_read(req); });
+	on_window("audphysFileSize", [](webview::webview&, const std::string& req) { return bridge::file_size(req); });
 	w.bind("audphysSetTitle", [&w](const std::string& req) {
 		try { w.set_title(bridge::parse(req).at(0).text); } catch (const std::exception&) { /* keep the old title */ }
 		return std::string("true");

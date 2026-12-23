@@ -240,12 +240,14 @@ function arcPosition(stage, i, n) {
 const engine = {
   cat: null, workers: [], idle: [], queue: [], cache: new Map(), pending: new Map(), jobs: new Map(), nextId: 1,
   rendered: 0, ms: 0, listeners: [],
+  id: '',        // which build of the engine this is ('' when it cannot be told)
+  loads: [], loading: 0,  // notes being read from imported renders
   native: typeof window.audphysRender === 'function',
   async start() {
     if (this.native) return this.startNative();
     const n = clamp((navigator.hardwareConcurrency || 4) - 1, 2, 4);
     const boot = (w) => new Promise((res, rej) => {
-      w.onmessage = (e) => (e.data.type === 'ready' ? res(e.data.catalogue) : rej(new Error(e.data.message)));
+      w.onmessage = (e) => (e.data.type === 'ready' ? (this.id = e.data.engine || '', res(e.data.catalogue)) : rej(new Error(e.data.message)));
       w.onerror = (e) => rej(e);
       w.postMessage({ type: 'init' });
     });
@@ -267,6 +269,7 @@ const engine = {
   // The desktop program: the engine runs natively on its own threads; each slot here is one note in flight
   async startNative() {
     const cat = await window.audphysCatalogue();
+    try { this.id = await window.audphysEngine(); } catch (e) { this.id = ''; }
     const threads = Math.max(2, +(await window.audphysThreads()) || 2);
     const f32 = (b64) => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
     for (let k = 0; k < threads; k++) {
@@ -274,7 +277,7 @@ const engine = {
         postMessage: async (m) => {
           try {
             if (m.type === 'render') {
-              const r = await window.audphysRender(m.inst, m.note, m.vel, m.hold, m.params, m.curve);
+              const r = await window.audphysRender(m.inst, m.note, m.vel, m.hold, m.params, m.curve, !!m.once);
               slot.onmessage({ data: { type: 'done', id: m.id, L: f32(r.L), R: f32(r.R), ms: r.ms } });
             } else if (m.type === 'room') {
               const q = m.room, r = await window.audphysRoom(q.lx, q.ly, q.lz, q.walls, q.sx, q.sy, q.sz, q.mx, q.my, q.mz, q.facing, q.kind, q.seed, q.inst, q.yaw);
@@ -295,6 +298,7 @@ const engine = {
   // Fallback when workers are not allowed: the same code on the main thread
   async mainThread() {
     const bytes = await (await fetch('audphys_daw.wasm')).arrayBuffer();
+    try { this.id = 'web-' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { this.id = ''; }
     let mem;
     const wasi = new Proxy({}, { get: () => () => 0 });
     const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasi });
@@ -305,6 +309,7 @@ const engine = {
     const fake = {
       postMessage: (m) => setTimeout(() => {
         try {
+          if (m.type === 'keep') { fake.onmessage({ data: { type: 'kept', id: m.id } }); return; }
           if (m.type === 'render') {
             new Float64Array(mem.buffer, ex.daw_params(), 12).set(Array.from({ length: 12 }, (_, k) => m.params[k] ?? 0));
             const at = ex.daw_curve(m.curve.length);  // first: it may move the memory
@@ -344,9 +349,11 @@ const engine = {
     this.jobs.delete(d.id);
     this.idle.push(w);
     if (!job) return;
+    const call = (f, arg) => { try { f(arg); } catch (err) { status('Engine: ' + err.message); } };
+    if (job.msg.once) { call(job.cb, d.type === 'done' ? d : null); return; }
+    if (d.type === 'kept' || job.msg.type === 'keep') return;
     const waiting = this.pending.get(job.key) || [];
     this.pending.delete(job.key);
-    const call = (f, arg) => { try { f(arg); } catch (err) { status('Engine: ' + err.message); } };
     if (d.type === 'done') {
       const item = { L: d.L, R: d.R, buf: null };
       this.cache.set(job.key, item);
@@ -379,22 +386,53 @@ const engine = {
     if (hit) { cb && cb(hit); return k; }
     if (this.pending.has(k)) {
       if (cb) this.pending.get(k).push(cb);
-      const q = this.queue.find((j) => j.key === k);
+      const q = this.queue.find((j) => j.key === k) || this.loads.find((j) => j.key === k);
       if (q) q.pri = Math.min(q.pri, pri);
       return k;
     }
     this.pending.set(k, cb ? [cb] : []);
-    this.queue.push({ key: k, pri, msg: { type: 'render', inst: this.byId[spec.inst].index, note: spec.note, vel: spec.vel, hold: spec.hold, params: spec.params, curve: spec.curve } });
+    const msg = this.message(spec), from = importedNote(spec.inst, msg);
+    if (from) { this.loads.push({ key: k, pri, msg, from }); this.pumpLoads(); return k; }
+    this.queue.push({ key: k, pri, msg });
     this.pump();
     return k;
   },
+  message(spec) { return { type: 'render', inst: this.byId[spec.inst].index, note: spec.note, vel: spec.vel, hold: spec.hold, params: spec.params, curve: spec.curve }; },
+  // Notes found in an imported render are read from its file, a few at a time. One that cannot be read
+  // (the file has moved, or is damaged) is rendered instead.
+  pumpLoads() {
+    while (this.loading < 4 && this.loads.length) {
+      this.loads.sort((a, b) => a.pri - b.pri);
+      const job = this.loads.shift();
+      this.loading++;
+      readImported(job.from).then((item) => {
+        const waiting = this.pending.get(job.key) || [];
+        this.pending.delete(job.key);
+        this.cache.set(job.key, item);
+        this.rendered++;
+        for (const cb of waiting) { try { cb(item); } catch (err) { status('Engine: ' + err.message); } }
+        // a browser cannot reopen the file by itself next time, so the notes used are saved
+        if (!this.native && this.workers.length) this.queue.push({ key: 'keep|' + job.key, pri: 1e8, msg: { ...job.msg, type: 'keep', L: item.L, R: item.R } });
+      }, () => { this.queue.push({ key: job.key, pri: job.pri, msg: job.msg }); }).finally(() => {
+        this.loading--; this.pump(); this.pumpLoads();
+        for (const f of this.listeners) f();
+      });
+    }
+  },
+  // A note for an instrument's export: after everything the song needs, and kept nowhere but in the reply
+  renderOnce(spec, cb) {
+    this.queue.push({ key: 'once|' + this.nextId + '|' + Math.random(), pri: 1e9, cb, msg: { ...this.message(spec), once: true } });
+    this.pump();
+  },
   // Another song is opening: drop the notes still waiting that nothing has asked to hear
   forget() {
-    this.queue = this.queue.filter((j) => {
-      if (j.msg.type !== 'render' || (this.pending.get(j.key) || []).length) return true;
+    const wanted = (j) => {
+      if (j.msg.type !== 'render' || j.msg.once || (this.pending.get(j.key) || []).length) return true;
       this.pending.delete(j.key);
       return false;
-    });
+    };
+    this.queue = this.queue.filter(wanted);
+    this.loads = this.loads.filter(wanted);
   },
   // tag: a newer request with the same tag replaces one still waiting (the stage's rooms while dragging)
   room(spec, cb, tag) {
@@ -406,7 +444,7 @@ const engine = {
     this.queue.push({ key: 'pattern|' + Math.random(), pri: -6e8, cb, msg: { type: 'pattern', inst: this.byId[inst].index, elev, params: [] } });
     this.pump();
   },
-  outstanding() { return this.queue.filter((j) => j.msg.type === 'render').length + [...this.jobs.values()].filter((j) => j.msg.type === 'render').length; },
+  outstanding() { const song = (j) => j.msg.type === 'render' && !j.msg.once; return this.queue.filter(song).length + [...this.jobs.values()].filter(song).length + this.loads.length + this.loading; },
 };
 
 // A pitch moved by octaves into an instrument's range (for notes written for another instrument)
@@ -693,9 +731,24 @@ function renderBrowser() {
   for (const c of engine.cat) row(c.id, c.name, COLOR[c.id], c.family, false);
   if (customs.length) list.append(el('div', 'inst-sep', 'Custom'));
   for (const cu of customs) if (engine.byId[cu.base]) row('custom:' + cu.id, cu.name, COLOR[cu.base], engine.byId[cu.base].name, true);
+  if (imports.length) list.append(el('div', 'inst-sep', 'Imported renders'));
+  for (const im of imports) {
+    const key = keyOfImport(im), r = el('div', 'inst'), i = el('i'); i.style.background = COLOR[im.inst];
+    r.append(i, el('span', null, im.name), el('small', null, `${im.count} notes`));
+    r.title = `${im.file}: its notes play from the file wherever ${im.name} is used with these settings. Click to select, double-click to add a track.`;
+    r.onclick = () => { selInst = key; renderBrowser(); };
+    r.ondblclick = () => addTrack(key);
+    const x = el('button', 'inst-x', '×'); x.title = 'Stop using this file (it is not deleted)';
+    x.onclick = (e) => { e.stopPropagation(); dropImport(im); };
+    x.ondblclick = (e) => e.stopPropagation();
+    r.append(x);
+    list.append(r);
+  }
   const add = el('button', 'inst-add', '+ Custom instrument');
   add.onclick = () => { customForm = true; renderInspector(); };
-  list.append(add);
+  const im = el('button', 'inst-add', '+ Import renders…'); im.title = 'Load one or more exported instruments (.audrender)';
+  im.onclick = importRenders;
+  list.append(add, im);
   renderInspector();
 }
 let customForm = false;
@@ -746,6 +799,9 @@ function renderInspector() {
   const acts = el('div', 'pick-acts');
   const add = el('button', 'sbtn', '+ New track'); add.onclick = () => addTrack(selInst);
   acts.append(add);
+  const ex = el('button', 'sbtn', 'Export render…'); ex.title = `Render every key of ${pick.name} into one file`;
+  ex.onclick = () => renderPanel({ inst: pick.inst, params: pick.params, custom: pick.custom });
+  acts.append(ex);
   if (t && keyOfTrack(t) !== selInst) {
     const sw = el('button', 'sbtn', `Use on ${t.name}`); sw.title = `Swap ${t.name}'s instrument; its notes, place and mix stay`;
     sw.onclick = () => changeInstrument(t, selInst);
@@ -1954,7 +2010,9 @@ function renderDevice() {
   title.append(instrumentSelect(t), el('small', null, `${t.name} · ${noteName(info.lowest)}-${noteName(info.highest)}`));
   const parts = el('button', 'sbtn', `${(info.uses || []).length} audPhysLib parts`); parts.title = 'Which parts of the library this instrument runs on';
   parts.onclick = () => rack.querySelector('.uses').scrollIntoView({ block: 'end' });
-  title.append(el('span', 'spacer'), parts, ...saveButtons(t));
+  const ex = el('button', 'sbtn', 'Export render…'); ex.title = 'Render every key of this instrument, as it is set now, into one file';
+  ex.onclick = () => renderPanel(t);
+  title.append(el('span', 'spacer'), parts, ex, ...saveButtons(t));
   rack.append(title);
   rack.append(controlsOf(t));
   if (t.inst === 'hihat') { rack.append(hatPads(t), libraryPanel(t)); dev.append(rack); view.append(dev); return; }
@@ -3019,10 +3077,11 @@ function download(name, bytes, type) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 const pickerTypes = { project: { description: 'audPhys project', accept: { 'application/json': ['.audphys'] } },
-  wav: { description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } }, midi: { description: 'MIDI file', accept: { 'audio/midi': ['.mid'] } } };
+  wav: { description: 'WAV audio', accept: { 'audio/wav': ['.wav'] } }, midi: { description: 'MIDI file', accept: { 'audio/midi': ['.mid'] } },
+  render: { description: 'audPhys instrument render', accept: { 'application/octet-stream': ['.audrender'] } } };
 // Ask where to save a new file; returns {path} (desktop), {handle} (browser picker), {download} or null (cancelled)
 async function askSave(kind, name) {
-  const ext = { project: 'audphys', wav: 'wav', midi: 'mid' }[kind];
+  const ext = { project: 'audphys', wav: 'wav', midi: 'mid', render: 'audrender' }[kind];
   if (desk) {
     const path = await window.audphysFileDialog('save', name + '.' + ext, pickerTypes[kind].description, ext);
     return path ? { path } : null;
@@ -3317,6 +3376,274 @@ async function exportMidi(where) {
   } catch (err) { status('Export failed: ' + (err && err.message || err)); }
 }
 
+// ================================================================================================
+// Instrument renders (.audrender): a whole instrument, every key at every loudness the studio uses, rendered
+// with its present settings into one file, and read back from it. A file may be larger than the memory, so
+// it is written as the notes come and read one note at a time.
+//   'audPhysR' | samples: per note, left then right (32-bit floats, exactly as rendered) | index (JSON) |
+//   index length (64-bit float) | 'audPhysR'
+// The index: {version, engine, inst, name, params, notes: [[note, vel, hold, curve or 0, offset, frames, sum]]}.
+// Nothing is approximated: a note plays from a file only when the engine's build, the instrument's settings and
+// the note's key, loudness, length and lines are all the same. Every other note is rendered as usual.
+// ================================================================================================
+const RMARK = utf8('audPhysR'), IMPORTS_KEY = 'audphys-studio-imports';
+const LEVELS = 20;  // specFor rounds a note's loudness to twentieths
+let imports = [], rendering = null;
+const paramText = (inst, params) => inst + '|' + JSON.stringify(engine.byId[inst].params.map((p, k) => params[k] ?? p.def));
+const noteText = (note, vel, hold, curve) => JSON.stringify([note, vel, hold, !curve || curve.every((v) => v === 0) ? 0 : curve]);
+const usesHold = (inst) => engine.byId[inst].sustained || STOPS.includes(inst);
+const holdOf = (beats) => Math.max(0.0625, Math.round(beats * 60 / song.tempo * 16) / 16);  // as specFor rounds it
+const sizeText = (b) => (b < 1e9 ? `${Math.max(1, Math.round(b / 1e6))} MB` : `${(b / 1e9).toFixed(1)} GB`);
+const timeText = (s) => (s < 90 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
+function sumOf(...arrays) {
+  let h = 2166136261;
+  for (const a of arrays) { const u = new Uint32Array(a.buffer, a.byteOffset, a.length); for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i], 16777619); }
+  return h >>> 0;
+}
+
+// The notes of a full render: every key x loudness x length, and (own) those the song plays on it, lines included
+function renderSpecs(t, { levels, beats, own }) {
+  const info = engine.byId[t.inst], out = new Map(), params = [...t.params];
+  const put = (s) => { const k = noteText(s.note, s.vel, s.hold, s.curve); if (!out.has(k)) out.set(k, s); };
+  const holds = usesHold(t.inst) ? [...new Set(beats.map(holdOf))] : [0];
+  for (const hold of holds)
+    for (let note = info.lowest; note <= info.highest; note++)
+      for (let v = LEVELS / levels; v <= LEVELS; v += LEVELS / levels) put({ inst: t.inst, note, vel: v / LEVELS, hold, params, curve: [0, 0] });
+  if (own) for (const x of song.tracks) if (x.inst === t.inst && paramText(x.inst, x.params) === paramText(t.inst, params))
+    for (const c of x.clips) for (const n of c.notes) if (n.s < c.len * BPB) { const s = specFor(x, n); put({ inst: s.inst, note: s.note, vel: s.vel, hold: s.hold, params, curve: s.curve }); }
+  return [...out.values()];
+}
+
+// A file written in pieces
+async function openWriter(where) {
+  if (where.path) {
+    let begun = false;
+    const put = async (bytes) => { for (let i = 0; i < bytes.length; i += 3 << 20) { await window.audphysFileWrite(where.path, b64(bytes.subarray(i, i + (3 << 20))), begun); begun = true; } };
+    return { write: put, close: async () => {}, abort: async () => { if (begun) await window.audphysFileWrite(where.path, '', false); } };  // leaves it empty
+  }
+  if (where.handle) { const w = await where.handle.createWritable(); return { write: (b) => w.write(b), close: () => w.close(), abort: () => w.abort() }; }
+  const parts = [];
+  return { write: async (b) => { parts.push(new Blob([b])); }, abort: async () => {}, close: async () => {
+    const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' })), a = el('a');
+    a.href = url; a.download = where.download; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 600000);
+  } };
+}
+
+// Render the specs into a file, a few notes in flight at a time. progress(done, total, bytes)
+async function writeRender(t, name, specs, where, progress) {
+  if (!engine.id) throw new Error('this page cannot tell which engine it runs: open it over https or localhost');
+  if (rendering) throw new Error('another instrument is being rendered');
+  const job = rendering = { cancelled: false };
+  let w = null;
+  try {
+    const inst = t.inst, params = [...specs[0].params], notes = [];
+    w = await openWriter(where);
+    let at = RMARK.length, next = 0, done = 0, failed = 0;
+    await w.write(RMARK);
+    let chain = Promise.resolve();
+    const lane = async () => {
+      while (next < specs.length && !job.cancelled) {
+        const s = specs[next++], d = await new Promise((res) => engine.renderOnce(s, res));
+        if (job.cancelled) return;
+        if (!d) { failed++; done++; continue; }
+        chain = chain.then(async () => {
+          if (job.cancelled) return;
+          const u8 = new Uint8Array(d.L.byteLength + d.R.byteLength);
+          u8.set(new Uint8Array(d.L.buffer, d.L.byteOffset, d.L.byteLength)); u8.set(new Uint8Array(d.R.buffer, d.R.byteOffset, d.R.byteLength), d.L.byteLength);
+          await w.write(u8);
+          notes.push([s.note, s.vel, s.hold, s.curve.every((v) => v === 0) ? 0 : s.curve, at, d.L.length, sumOf(d.L, d.R)]);
+          at += u8.length; done++;
+          if (progress) progress(done, specs.length, at);
+        });
+        await chain;
+      }
+    };
+    await Promise.all(Array.from({ length: engine.workers.length + 1 }, lane));
+    if (job.cancelled) { await w.abort(); return null; }
+    const index = utf8(JSON.stringify({ version: 1, engine: engine.id, inst, name, params, notes }));
+    await w.write(index);
+    await w.write(new Uint8Array(new Float64Array([index.length]).buffer));
+    await w.write(RMARK);
+    await w.close();
+    return { notes: notes.length, bytes: at + index.length + 16, failed };
+  } catch (err) {
+    job.cancelled = true;
+    if (w) { try { await w.abort(); } catch (e) { /* gone */ } }
+    throw err;
+  } finally { rendering = null; }
+}
+
+// The panel: what to render, what it will cost, progress
+function renderPanel(t) {
+  if (!t || !engine.cat) return;
+  if (rendering) { status('An instrument is already being rendered.'); return; }
+  const old = $('#render-panel'); if (old) old.remove();
+  const info = engine.byId[t.inst], cu = customs.find((c) => c.id === t.custom), name = cu ? cu.name : info.name;
+  const frozen = { inst: t.inst, params: [...t.params] };
+  const p = el('div', 'rend panel'); p.id = 'render-panel'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', `Export ${name}`);
+  p.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape' && !rendering) p.remove(); };
+  p.append(el('div', 'insp-name', `Export ${name}`), el('div', 'hint', `Every key, ${noteName(info.lowest)} to ${noteName(info.highest)}, with its present settings.`));
+  const row = (label, body) => { const r = el('div', 'rend-row'); r.append(el('span', null, label), body); p.append(r); };
+  const levels = el('select', 'text-in'); levels.setAttribute('aria-label', 'Loudness steps');
+  for (const [n, text] of [[20, 'all 20'], [10, '10'], [5, '5'], [4, '4']]) { const o = el('option', null, text); o.value = n; levels.append(o); }
+  row('Loudness steps', levels);
+  const boxes = [];
+  const check = (text, on) => { const l = el('label', 'rend-check'), c = el('input'); c.type = 'checkbox'; c.checked = on; l.append(c, document.createTextNode(' ' + text)); return [l, c]; };
+  if (usesHold(t.inst)) {
+    const g = el('span', 'rend-checks');
+    for (const [b, text, on] of [[0.25, '¼', 0], [0.5, '½', 1], [1, '1', 1], [2, '2', 1], [4, '4', 0]]) { const [l, c] = check(text, !!on); boxes.push([b, c]); g.append(l); }
+    row(`Note lengths, beats at ${song.tempo}`, g);
+  }
+  const [ownLabel, own] = check('also the notes this song plays on it', true);
+  p.append(ownLabel);
+  const cost = el('div', 'hint', 'Measuring…'), bar = el('progress'); bar.hidden = true;
+  const acts = el('div', 'pick-acts'), ok = el('button', 'sbtn', 'Render and save…'), no = el('button', 'sbtn', 'Close');
+  acts.append(ok, no); p.append(cost, bar, acts); document.body.append(p);
+  const specs = () => renderSpecs(frozen, { levels: +levels.value, beats: boxes.filter(([, c]) => c.checked).map(([b]) => b), own: own.checked });
+  // the cost, from three keys at each length actually rendered here
+  const seen = new Map(), keys = [0.1, 0.5, 0.9].map((q) => Math.round(info.lowest + q * (info.highest - info.lowest)));
+  const refresh = () => {
+    if (rendering || !p.isConnected) return;
+    const list = specs(); ok.disabled = !list.length || !engine.id;
+    if (!list.length) { cost.textContent = 'Choose at least one length.'; return; }
+    let ms = 0, bytes = 0, known = 0, n = 0;
+    for (const x of seen.values()) if (x) { ms += x.ms; bytes += x.bytes; n++; }
+    const holds = usesHold(t.inst) ? boxes.filter(([, c]) => c.checked).map(([b]) => holdOf(b)) : [0];
+    for (const h of holds) for (const k of keys) {
+      const id = `${k}|${h}`;
+      if (seen.has(id)) { if (seen.get(id)) known++; continue; }
+      seen.set(id, null);
+      engine.renderOnce({ inst: frozen.inst, note: k, vel: 0.5, hold: h, params: frozen.params, curve: [0, 0] }, (d) => { seen.set(id, d ? { ms: d.ms || 0, bytes: 8 * d.L.length } : { ms: 0, bytes: 0 }); refresh(); });
+    }
+    const all = holds.length * keys.length;
+    if (all && known === all) {  // only the lengths ticked count
+      ms = 0; bytes = 0; n = all;
+      for (const h of holds) for (const k of keys) { const x = seen.get(`${k}|${h}`); ms += x.ms; bytes += x.bytes; }
+    }
+    cost.textContent = !engine.id ? 'Needs https or localhost: this page cannot tell which engine it runs.'
+      : n && known === all ? `${list.length} notes: about ${sizeText(bytes / n * list.length)} and ${timeText(ms / n * list.length / 1000 / engine.workers.length)}.` : `${list.length} notes. Measuring…`;
+  };
+  levels.onchange = refresh; own.onchange = refresh; for (const [, c] of boxes) c.onchange = refresh;
+  no.onclick = () => { if (rendering && p.dataset.busy) { rendering.cancelled = true; no.disabled = true; cost.textContent = 'Cancelling…'; } else p.remove(); };
+  ok.onclick = async () => {
+    const list = specs();
+    try {
+      const where = await askSave('render', safeName(name));
+      if (!where) return;
+      p.dataset.busy = '1'; ok.disabled = true; no.textContent = 'Cancel'; bar.hidden = false; bar.max = list.length; bar.value = 0;
+      for (const c of p.querySelectorAll('input,select')) c.disabled = true;
+      const t0 = performance.now();
+      const r = await writeRender(frozen, name, list, where, (done, total, bytes) => {
+        bar.value = done;
+        cost.textContent = `${done} of ${total} notes, ${sizeText(bytes)}; about ${timeText((performance.now() - t0) / done * (total - done) / 1000)} left`;
+      });
+      status(r ? `Exported ${name}: ${r.notes} notes, ${sizeText(r.bytes)}, in ${fileName(where)}${r.failed ? `; ${r.failed} could not be rendered` : ''}.` : `Export of ${name} cancelled.`);
+    } catch (err) { status('Export failed: ' + (err && err.message || err)); }
+    p.remove();
+  };
+  refresh();
+}
+
+// ---- Import: any number of files at once. src: {file} in a browser, {path} in the desktop program
+async function readBytes(src, offset, length) {
+  if (src.file) return new Uint8Array(await src.file.slice(offset, offset + length).arrayBuffer());
+  const s = atob(await window.audphysFileReadPart(src.path, offset, length)), u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+async function readRender(src, file) {
+  const size = src.file ? src.file.size : await window.audphysFileSize(src.path);
+  const same = (b) => b.length === 8 && b.every((v, i) => v === RMARK[i]);
+  if (size < 24 || !same(await readBytes(src, 0, 8))) throw new Error('not an instrument render');
+  const end = await readBytes(src, size - 16, 16), length = new Float64Array(end.slice(0, 8).buffer)[0];
+  if (!same(end.subarray(8)) || !(length > 0 && length <= size - 24)) throw new Error('incomplete: its export did not finish');
+  let x;
+  try { x = JSON.parse(new TextDecoder().decode(await readBytes(src, size - 16 - length, length))); } catch (e) { throw new Error('damaged index'); }
+  if (!x || x.version !== 1 || !Array.isArray(x.notes) || !Array.isArray(x.params)) throw new Error('made by a newer studio');
+  if (!engine.id) throw new Error('this page cannot tell which engine it runs: open it over https or localhost');
+  if (x.engine !== engine.id) {
+    const kind = String(x.engine).split('-')[0], here = engine.id.split('-')[0];
+    throw new Error(kind !== here ? `made in the ${kind === 'web' ? 'browser' : 'desktop'} version, whose engine rounds differently` : 'made by another build of the engine: export it again');
+  }
+  if (!engine.byId[x.inst]) throw new Error('an instrument this studio does not have');
+  const index = new Map();
+  for (const [note, vel, hold, curve, at, frames, sum] of x.notes) if (at >= 8 && frames > 0 && at + 8 * frames <= size - 16 - length) index.set(noteText(note, vel, hold, curve), [at, frames, sum]);
+  return { src, file, inst: x.inst, name: String(x.name || engine.byId[x.inst].name), params: x.params, set: paramText(x.inst, x.params), index, count: index.size };
+}
+function importedNote(inst, m) {
+  if (!imports.length) return null;
+  const set = paramText(inst, m.params); let key = null;
+  for (const im of imports) if (im.set === set) { key = key || noteText(m.note, m.vel, m.hold, m.curve); const at = im.index.get(key); if (at) return { im, at }; }
+  return null;
+}
+async function readImported({ im, at: [at, frames, sum] }) {
+  const b = await readBytes(im.src, at, 8 * frames);
+  if (b.length !== 8 * frames) throw new Error('short read');
+  const f = new Float32Array(b.buffer, b.byteOffset, 2 * frames), L = f.slice(0, frames), R = f.slice(frames);
+  if (sumOf(L, R) !== sum) throw new Error('damaged note');
+  return { L, R, buf: null };
+}
+// The list entry an import plays: the built-in instrument, or a custom one with the file's settings
+function keyOfImport(im) {
+  if (paramText(im.inst, defaults(im.inst)) === im.set) return im.inst;
+  const cu = customs.find((c) => c.base === im.inst && paramText(c.base, c.params) === im.set);
+  return cu ? 'custom:' + cu.id : im.inst;
+}
+function rememberImports() { if (desk) store.set(IMPORTS_KEY, JSON.stringify(imports.map((im) => im.src.path))); }
+function dropImport(im) { imports = imports.filter((x) => x !== im); rememberImports(); renderBrowser(); status(`${im.file} is no longer used; its notes are rendered when needed.`); }
+async function addImports(list) {  // [{src, file}]
+  const bad = []; let n = 0; const good = [];
+  for (const { src, file } of list) {
+    try {
+      const im = await readRender(src, file);
+      imports = imports.filter((x) => !(x.file === file && x.set === im.set)); imports.push(im); good.push(im); n += im.count;
+      if (keyOfImport(im) === im.inst && paramText(im.inst, defaults(im.inst)) !== im.set) {
+        customs.push({ id: Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), name: im.name, base: im.inst, params: [...im.params] }); saveCustoms();
+      }
+    } catch (err) { bad.push(`${file}: ${err && err.message || err}`); }
+  }
+  rememberImports();
+  // notes of the song still waiting to be rendered that a file now holds
+  engine.queue = engine.queue.filter((j) => {
+    const from = j.msg.type === 'render' && !j.msg.once && importedNote(engine.cat[j.msg.inst].id, j.msg);
+    if (from) engine.loads.push({ ...j, from });
+    return !from;
+  });
+  engine.pumpLoads();
+  if (good.length) renderBrowser();
+  return { good, bad, n };
+}
+async function importRenders() {
+  try {
+    let list = null;
+    if (desk) {
+      const paths = (await window.audphysFileDialog('open-many', '', pickerTypes.render.description, 'audrender')).split('\n').filter(Boolean);
+      list = paths.map((path) => ({ src: { path }, file: path.split(/[\\/]/).pop() }));
+    } else if (window.showOpenFilePicker) {
+      try { list = await Promise.all((await window.showOpenFilePicker({ multiple: true, types: [pickerTypes.render] })).map(async (h) => { const file = await h.getFile(); return { src: { file }, file: file.name }; })); }
+      catch (e) { if (e && e.name === 'AbortError') return; list = null; }
+    }
+    if (!list) { $('#open-renders').click(); return; }
+    await importList(list);
+  } catch (err) { status('Could not import: ' + (err && err.message || err)); }
+}
+async function importList(list) {
+  if (!list.length) return;
+  const { good, bad, n } = await addImports(list);
+  status([good.length ? `Imported ${good.map((im) => im.name).join(', ')}: ${n} notes, played from the file${good.length > 1 ? 's' : ''}.` : '', bad.length ? `Not imported: ${bad.join('; ')}.` : ''].filter(Boolean).join(' '));
+}
+$('#open-renders').onchange = async (e) => { const l = [...e.target.files].map((file) => ({ src: { file }, file: file.name })); e.target.value = ''; await importList(l); };
+// The desktop program reopens last time's files by their paths, before the song asks for its notes
+async function reopenImports() {
+  if (!desk) return '';
+  let paths = [];
+  try { paths = JSON.parse(store.get(IMPORTS_KEY) || '[]'); } catch (e) { /* none */ }
+  if (!paths.length) return '';
+  const { bad } = await addImports(paths.map((path) => ({ src: { path }, file: path.split(/[\\/]/).pop() })));
+  return bad.length ? ` Renders no longer used: ${bad.join('; ')}.` : '';
+}
+
 // ---- The File menu
 function fileMenu() {
   const m = $('#file-menu');
@@ -3336,13 +3663,16 @@ function fileMenu() {
   sep();
   item('Save', 'Ctrl+S', () => saveProject(false));
   item('Save as…', 'Ctrl+Shift+S', () => saveProject(true));
-  sep('Recent');
-  if (!recent.length) m.append(el('div', 'fm-none', 'No recent projects'));
-  for (const r of recent) item(r.name, r.path ? r.path.replace(/^.*[\\/]([^\\/]+[\\/][^\\/]+)$/, '…/$1') : new Date(r.at).toLocaleDateString(), () => openRecent(r));
   sep('Export');
   item('Mix (WAV)…', 'Ctrl+E', () => exportMix());
   item('Stems, one WAV per track…', '', () => exportStems());
   item('Notes (MIDI)…', '', () => exportMidi());
+  sep('Instrument renders');
+  item(`Export ${track() ? track().name : 'instrument'}: every key…`, '', () => renderPanel(track()), !track() || !!rendering);
+  item('Import renders…', '', importRenders);
+  sep('Recent');
+  if (!recent.length) m.append(el('div', 'fm-none', 'No recent projects'));
+  for (const r of recent) item(r.name, r.path ? r.path.replace(/^.*[\\/]([^\\/]+[\\/][^\\/]+)$/, '…/$1') : new Date(r.at).toLocaleDateString(), () => openRecent(r));
 }
 function closeMenu() { $('#file-menu').hidden = true; $('#btn-file').classList.remove('on'); }
 $('#btn-file').onclick = (e) => {
@@ -3398,9 +3728,10 @@ async function boot() {
   song.tracks.forEach((t, i) => { if (!t.pos) t.pos = arcPosition(song.stage, i, song.tracks.length); if (t.facing == null) t.facing = faceMic(song.stage, t.pos); });
   $('#room-on').checked = song.stage.on;
   selTrack = 0; selClip = song.tracks[0].clips[0] ? song.tracks[0].clips[0].id : null; selInst = song.tracks[0].inst;
+  const lost = await reopenImports();
   renderBrowser(); renderArrange(); renderDock(); renderMixer();
   setMainView('stage');
-  status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} ${engine.native ? 'native ' : ''}engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.`);
+  status(`${engine.cat.length} physical instruments loaded on ${engine.workers.length} ${engine.native ? 'native ' : ''}engine thread${engine.workers.length > 1 ? 's' : ''}. Rendering the song; press Play any time.${lost}`);
   prefetch();
 }
 boot();
@@ -3411,6 +3742,9 @@ window.audphysStudio = { engine, get song() { return song; }, get rooms() { retu
     saveTo: async (path) => { project.path = path; project.name = path.split(/[\\/]/).pop().replace(/\.audphys$/i, ''); return saveProject(false); },
     openFrom: async (path) => openText(await window.audphysFileRead(path), 'test', { path }),
     mixTo: (path) => exportMix({ path }), stemsTo: (base) => exportStems(base), midiTo: (path) => exportMidi({ path }),
+    // renderTo(track number, {levels, beats, own}, path or handle); importFrom([paths or File objects])
+    renderTo: (i, what, where) => { const t = song.tracks[i]; return writeRender(t, engine.byId[t.inst].name, renderSpecs(t, what), typeof where === 'string' ? { path: where } : { handle: where }); },
+    importFrom: async (list) => { const r = await addImports(list.map((x) => (typeof x === 'string' ? { src: { path: x }, file: x.split(/[\\/]/).pop() } : { src: { file: x }, file: x.name }))); return { good: r.good.map((im) => im.name), bad: r.bad, notes: r.n }; },
     midiBytes: () => midiBytes(), wav: (tracks) => renderOffline(tracks || audibleTracks(), true),
   } };
 }

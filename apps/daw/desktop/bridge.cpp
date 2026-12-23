@@ -1,9 +1,12 @@
 #include "bridge.hpp"
 
+#include "engine_id.hpp"  // made by engine_id.cmake
+
 #include "instruments.hpp"
 #include "studio.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -228,6 +231,124 @@ std::string floats(const std::vector<float>& x) { return base64(x.data(), x.size
 // =====================================================================================================
 std::string catalogue(const std::string&) { return daw::catalogue_json(); }
 
+// ---- Saved notes (see bridge.hpp)
+namespace {
+namespace fs = std::filesystem;
+const char MAGIC[8] = { 'a', 'u', 'd', 'P', 'h', 'y', 's', '1' };
+fs::path kept_dir;                    // this build's folder; empty: notes are not kept
+std::uintmax_t kept_max = 0;
+std::atomic<unsigned> kept_count{ 0 };
+std::mutex trim_m;
+
+std::uint64_t fnv1a(const char* p, std::size_t n, std::uint64_t h = 14695981039346656037ull) {
+	for (std::size_t k = 0; k < n; ++k) h = (h ^ static_cast<unsigned char>(p[k])) * 1099511628211ull;
+	return h;
+}
+std::string hex(std::uint64_t h) {
+	char b[17];
+	std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(h));
+	return b;
+}
+// Everything the note depends on, as numbers, each list preceded by its length
+std::vector<double> note_key(int inst, int note, double vel, double hold, const double* params, const daw::Expression& e) {
+	std::vector<double> k{ double(inst), double(note), vel, hold };
+	k.insert(k.end(), params, params + daw::MAX_PARAMS);
+	for (const auto* line : { &e.pitch, &e.dynamics }) {
+		k.push_back(double(line->size()));
+		for (const auto& [t, v] : *line) { k.push_back(t); k.push_back(v); }
+	}
+	return k;
+}
+fs::path note_file(const std::vector<double>& key) {
+	return kept_dir / (hex(fnv1a(reinterpret_cast<const char*>(key.data()), key.size() * sizeof(double))) + ".note");
+}
+// A file: MAGIC, key length, frames (64-bit), the key, left, right
+bool read_note(const std::vector<double>& key, daw::Stereo& s) {
+	const auto file = note_file(key);
+	std::error_code ec;
+	const auto size = fs::file_size(file, ec);
+	if (ec) return false;
+	std::ifstream in(file, std::ios::binary);
+	char magic[8];
+	std::uint64_t n[2];
+	if (!in.read(magic, 8) || !in.read(reinterpret_cast<char*>(n), 16)) return false;
+	const std::uintmax_t head = 24 + key.size() * sizeof(double);
+	if (std::memcmp(magic, MAGIC, 8) != 0 || n[0] != key.size() || n[1] > size || size != head + 2 * sizeof(float) * n[1]) return false;
+	std::vector<double> k(key.size());
+	if (!in.read(reinterpret_cast<char*>(k.data()), std::streamsize(k.size() * sizeof(double)))) return false;
+	if (std::memcmp(k.data(), key.data(), k.size() * sizeof(double)) != 0) return false;
+	s.left.resize(std::size_t(n[1]));
+	s.right.resize(std::size_t(n[1]));
+	for (auto* x : { &s.left, &s.right })
+		if (!in.read(reinterpret_cast<char*>(x->data()), std::streamsize(x->size() * sizeof(float)))) return false;
+	fs::last_write_time(file, fs::file_time_type::clock::now(), ec);  // when it was last used
+	return true;
+}
+void trim_notes() {
+	std::lock_guard<std::mutex> g(trim_m);
+	struct Kept { fs::file_time_type used; std::uintmax_t bytes; fs::path file; };
+	std::vector<Kept> all;
+	std::uintmax_t total = 0;
+	std::error_code ec, one;
+	for (fs::directory_iterator i(kept_dir, ec), end; !ec && i != end; i.increment(ec)) {
+		if (i->path().extension() != ".note") continue;
+		const auto bytes = i->file_size(one);
+		if (one) continue;
+		const auto used = i->last_write_time(one);
+		if (one) continue;
+		all.push_back({ used, bytes, i->path() });
+		total += bytes;
+	}
+	if (total <= kept_max) return;
+	std::sort(all.begin(), all.end(), [](const Kept& a, const Kept& b) { return a.used < b.used; });
+	for (const auto& k : all) {
+		if (total <= kept_max / 10 * 9) break;
+		if (fs::remove(k.file, one)) total -= k.bytes;
+	}
+}
+void write_note(const std::vector<double>& key, const daw::Stereo& s) {
+	const auto file = note_file(key);
+	const unsigned count = ++kept_count;
+	auto tmp = file;
+	tmp += "." + std::to_string(count) + ".tmp";  // written beside it, then renamed: never half a note
+	std::error_code ec;
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		const std::uint64_t n[2] = { key.size(), s.left.size() };
+		out.write(MAGIC, 8);
+		out.write(reinterpret_cast<const char*>(n), 16);
+		out.write(reinterpret_cast<const char*>(key.data()), std::streamsize(key.size() * sizeof(double)));
+		for (const auto* x : { &s.left, &s.right }) out.write(reinterpret_cast<const char*>(x->data()), std::streamsize(x->size() * sizeof(float)));
+		out.close();
+		if (!out) { fs::remove(tmp, ec); return; }
+	}
+	fs::rename(tmp, file, ec);
+	if (ec) fs::remove(tmp, ec);
+	if (count % 64 == 0) trim_notes();
+}
+} // namespace
+
+std::string engine_id() { return std::string("desktop-") + AUDPHYS_ENGINE_ID; }
+
+void keep_renders(const std::string& engine, std::uintmax_t max_bytes) {
+	kept_dir.clear();
+	const auto root = render_dir();
+	const std::string build = hex(fnv1a(engine.data(), engine.size()));
+	std::error_code ec, one;
+	fs::create_directories(root / build, ec);
+	if (ec) return;
+	std::vector<fs::path> old;
+	for (fs::directory_iterator i(root, ec), end; !ec && i != end; i.increment(ec)) {
+		// only folders named as this function names them
+		const std::string name = utf8_of(i->path().filename());
+		if (i->is_directory(one) && name != build && name.size() == 16 && name.find_first_not_of("0123456789abcdef") == std::string::npos) old.push_back(i->path());
+	}
+	for (const auto& p : old) fs::remove_all(p, one);
+	kept_max = max_bytes;
+	kept_dir = root / build;
+	trim_notes();
+}
+
 std::string render(const std::string& req) {
 	const Value a = parse(req);
 	const int inst = int(a.num(0)), note = int(a.num(1));
@@ -250,7 +371,13 @@ std::string render(const std::string& req) {
 		take(e.dynamics);
 	}
 	const auto t0 = std::chrono::steady_clock::now();
-	const daw::Stereo s = daw::render(inst, note, vel, hold, params, &e);
+	const bool once = a.items.size() > 6 && a.at(6).kind == Value::Kind::Bool && a.at(6).number != 0.0;
+	daw::Stereo s;
+	if (kept_dir.empty()) s = daw::render(inst, note, vel, hold, params, &e);
+	else if (const auto key = note_key(inst, note, vel, hold, params, e); !read_note(key, s)) {
+		s = daw::render(inst, note, vel, hold, params, &e);
+		if (!once) write_note(key, s);
+	}
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return "{\"L\":\"" + floats(s.left) + "\",\"R\":\"" + floats(s.right) + "\",\"ms\":" + std::to_string(ms) + "}";
 }
@@ -309,6 +436,17 @@ std::filesystem::path data_dir() {
 	if (const char* h = std::getenv("HOME")) return std::filesystem::path(h) / ".config" / "audphys-studio";
 	return std::filesystem::current_path() / "audphys-studio";
 #endif
+}
+
+std::filesystem::path render_dir() {
+	if (!override_dir.empty()) return override_dir / "renders";
+#ifdef _WIN32
+	if (const wchar_t* a = _wgetenv(L"LOCALAPPDATA")) return std::filesystem::path(a) / L"audPhys Studio" / L"renders";
+#else
+	if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return std::filesystem::path(x) / "audphys-studio" / "renders";
+	if (const char* h = std::getenv("HOME")) return std::filesystem::path(h) / ".cache" / "audphys-studio" / "renders";
+#endif
+	return data_dir() / "renders";
 }
 
 std::string store_load(const std::string&) {
@@ -397,6 +535,25 @@ std::string file_read(const std::string& req) {
 	in.read(text.data(), static_cast<std::streamsize>(text.size()));
 	if (!in) throw std::runtime_error("could not read " + path.text);
 	return quote(text);
+}
+
+std::string file_size(const std::string& req) {
+	const Value a = parse(req);
+	std::error_code ec;
+	const auto size = std::filesystem::file_size(path_of(a.at(0).text), ec);
+	if (ec) throw std::runtime_error("could not open " + a.at(0).text);
+	return std::to_string(size);
+}
+
+std::string file_read_part(const std::string& req) {
+	const Value a = parse(req);
+	const double at = a.num(1), n = a.num(2);
+	if (!(at >= 0.0) || !(n >= 0.0) || n > double(1 << 30)) throw std::runtime_error("bridge: bad range");
+	std::ifstream in(path_of(a.at(0).text), std::ios::binary);
+	std::vector<char> bytes(static_cast<std::size_t>(n));
+	in.seekg(static_cast<std::streamoff>(at));
+	if (!in || !in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) throw std::runtime_error("could not read " + a.at(0).text);
+	return quote(base64(bytes.data(), bytes.size()));
 }
 
 // =====================================================================================================

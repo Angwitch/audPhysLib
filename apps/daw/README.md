@@ -72,6 +72,29 @@ on every core but one with the engine compiled natively, saving its working copy
 instead of the browser's storage, and saving projects and exports through the system's file dialogs.
 Build steps: desktop/README.md.
 
+## Saved notes
+
+Every rendered note is kept, sample for sample, so a song renders once and opens at once afterwards: in the
+browser's IndexedDB (up to 1 GB), or in files under `%LOCALAPPDATA%\audPhys Studio\renders` (up to 2 GB; Linux:
+`~/.cache/audphys-studio/renders`). Nothing is approximated or compressed. A saved note is played only if the
+engine build (a hash of the `.wasm` file, or of the engine's sources, compiler and options) and everything that shapes the note are exactly the
+same; anything else is rendered. A rebuilt engine deletes the old build's notes, and past the limit the notes
+unused for longest go first. The quartet demo is 531 different notes, 356 MB: 56 s to render on two cores, 2 s to
+read back. Deleting the folder, or the site's data in the browser, is always safe.
+
+## Instrument renders
+
+**Export render…** (under the selected instrument in the Inspector, in the Instrument tab, and in the File menu)
+renders every key of an instrument, at every loudness step, with its present settings, into one `.audrender`
+file. **Import renders…** (under the instrument list, and in the File menu) loads any number of them at once; the
+files are read a note at a time, so they may be larger than the memory. An imported note is played only where the
+engine build, the settings, the key, the loudness, the length and the lines are all the same; every other note is
+rendered. Files from the browser and the desktop program are not interchangeable: their engines round differently.
+
+A full marimba is about 0.8 GB. Piano, guitar, hi-hat, clarinet and the strings also depend on how long a note is
+held, so the lengths are chosen (in beats at the song's tempo). Notes with pitch or dynamics lines, vibrato
+included, are in the file only if the song plays them when it is exported.
+
 ## Projects and export
 
 The File menu (top left, beside the project's name; a dot after the name means unsaved changes):

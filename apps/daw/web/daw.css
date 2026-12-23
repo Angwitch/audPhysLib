@@ -304,7 +304,7 @@ button,select,input{font:inherit;color:inherit}
 .fbtn svg{width:10px;height:10px;fill:none;stroke:#d7dbe0;stroke-width:1.5}
 .fbtn:hover,.fbtn.on{background:linear-gradient(#666b74,#4a4d54)}
 .proj-name{font-size:13px;color:#cfd3d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
-.file-menu{position:absolute;top:36px;left:0;z-index:50;min-width:290px;padding:4px;display:flex;flex-direction:column;background:#2f3236;border:1px solid var(--edge-dark);border-radius:5px;box-shadow:0 8px 24px #000a}
+.file-menu{position:absolute;top:36px;left:0;z-index:50;min-width:290px;max-height:calc(100vh - 70px);overflow-y:auto;padding:4px;display:flex;flex-direction:column;background:#2f3236;border:1px solid var(--edge-dark);border-radius:5px;box-shadow:0 8px 24px #000a}
 .file-menu[hidden]{display:none}
 .fm-item{display:flex;justify-content:space-between;align-items:center;gap:16px;text-align:left;padding:6px 10px;border:0;border-radius:3px;background:none;color:#e3e6ea;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
 .fm-item:hover:not(:disabled){background:#4a6fa5}
@@ -391,3 +391,10 @@ button,select,input{font:inherit;color:inherit}
 #ln-join{margin:0 0 0 8px}
 #pt-edit .sbtn{height:22px;padding:0 8px}
 #ln-tools .segb{padding:0 8px;display:inline-flex;align-items:center}
+
+/* Exporting a whole instrument */
+.rend{position:fixed;right:18px;bottom:40px;z-index:60;width:340px;padding:12px;display:flex;flex-direction:column;gap:9px;background:#2f3236;border:1px solid var(--edge-dark);border-radius:5px;box-shadow:0 8px 24px #000a}
+.rend-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.rend-row select{width:90px}
+.rend-checks{display:flex;gap:9px}
+.rend progress{width:100%}

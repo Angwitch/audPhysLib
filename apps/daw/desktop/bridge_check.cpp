@@ -148,6 +148,51 @@ int main() {
 		std::filesystem::remove_all(dir);
 	}
 
+	std::printf("Saved notes\n");
+	{
+		const auto dir = std::filesystem::temp_directory_path() / "audphys-bridge-notes";
+		std::filesystem::remove_all(dir);
+		bridge::set_data_dir(dir);
+		auto files = [&] {
+			std::vector<std::filesystem::path> f;
+			for (const auto& e : std::filesystem::recursive_directory_iterator(bridge::render_dir())) if (e.is_regular_file()) f.push_back(e.path());
+			return f;
+		};
+		auto left = [](const std::string& reply) { return bridge::parse(reply).fields.at("L").text; };
+		auto both = [](const std::string& reply) { const auto r = bridge::parse(reply); return r.fields.at("L").text + r.fields.at("R").text; };
+		const std::string note = "[6, 69, 0.75, 0.5, [0.1, 1, 0.8, 1, 0.328, 1], [2, 0.1, 0, 0.3, 100, 1, 0, 0.6]]";
+		const std::string other = "[6, 69, 0.75, 0.5, [0.1, 1, 0.8, 1, 0.328, 1], [2, 0.1, 0, 0.3, 100.00000000000001, 1, 0, 0.6]]";
+		std::filesystem::create_directories(dir);
+		const std::string fresh = both(bridge::render(note));
+		check(!std::filesystem::exists(bridge::render_dir()), "nothing is kept until it is asked for");
+		bridge::keep_renders("one");
+		const std::string once = note.substr(0, note.size() - 1) + ", true]";
+		check(both(bridge::render(once)) == fresh && files().empty(), "a note asked for once is not saved");
+		check(both(bridge::render(note)) == fresh && files().size() == 1, "the first time: rendered and saved");
+		check(both(bridge::render(note)) == fresh && files().size() == 1, "the second time: read back, every sample identical");
+		// change the last sample of the file: a reply that carries the change was read, not rendered
+		const auto file = files().at(0);
+		const auto size = std::filesystem::file_size(file);
+		{ std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out); f.seekp(std::streamoff(size) - 4); const float x = 0.5f; f.write(reinterpret_cast<const char*>(&x), 4); }
+		check(both(bridge::render(note)) != fresh && left(bridge::render(note)) == fresh.substr(0, left(bridge::render(note)).size()), "it does come from the file");
+		std::filesystem::resize_file(file, size - 4);
+		check(both(bridge::render(note)) == fresh && std::filesystem::file_size(file) == size, "a damaged file is rendered again and replaced");
+		bridge::render(other);
+		check(files().size() == 2, "a pitch line different in its last digit is another note");
+		// another note's audio under this note's name (a hash collision) is not played
+		const auto now = files();
+		const auto second = now[0] == file ? now[1] : now[0];
+		std::filesystem::copy_file(second, file, std::filesystem::copy_options::overwrite_existing);
+		check(both(bridge::render(note)) == fresh, "a file holding other arguments is not used");
+		bridge::keep_renders("two");
+		check(files().empty(), "another build's notes are deleted");
+		check(both(bridge::render(note)) == fresh && files().size() == 1, "and rendered again");
+		bridge::render(other);
+		bridge::keep_renders("two", size + size / 2);
+		check(files().size() == 1, "past the limit the oldest go");
+		std::filesystem::remove_all(dir);
+	}
+
 	std::printf("Files\n");
 	{
 		const auto dir = std::filesystem::temp_directory_path() / "audphys-bridge-files \xc3\xa9";  // a space and an accent
@@ -169,6 +214,12 @@ int main() {
 		check(read && back == bytes, "an export sent in four pieces arrives whole");
 		bridge::file_write("[" + bridge::quote(wav) + "," + bridge::quote(bridge::base64(bytes.data(), 10)) + ", false]");
 		check(std::filesystem::file_size(bridge::path_of(wav)) == 10, "writing again replaces the file");
+		check(bridge::file_size("[" + bridge::quote(wav) + "]") == "10" &&
+		      bridge::unbase64(bridge::parse(bridge::file_read_part("[" + bridge::quote(wav) + ", 3, 4]")).text) == std::vector<unsigned char>(bytes.begin() + 3, bytes.begin() + 7),
+		      "part of a file");
+		bool past = false;
+		try { bridge::file_read_part("[" + bridge::quote(wav) + ", 8, 4]"); } catch (const std::exception&) { past = true; }
+		check(past, "reading past the end is an error");
 		bool missing = false;
 		try { bridge::file_read("[" + bridge::quote(bridge::utf8_of(dir / "nothing.audphys")) + "]"); } catch (const std::exception&) { missing = true; }
 		check(missing, "a missing file is an error, not empty text");

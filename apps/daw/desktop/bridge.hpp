@@ -7,7 +7,8 @@
 //
 //   audphysCatalogue()                                     -> the instruments (daw::catalogue_json)
 //   audphysThreads()                                       -> how many notes render at once
-//   audphysRender(inst, note, vel, hold, params, curve)    -> {"L": b64, "R": b64, "ms": ...}
+//   audphysEngine()                                        -> which build of the engine this is
+//   audphysRender(inst, note, vel, hold, params, curve, once)   once: do not save it -> {"L": b64, "R": b64, "ms": ...}
 //   audphysRoom(lx, ly, lz, walls, sx, sy, sz, mx, my, mz, facing, kind, seed, inst, yaw)   walls: 36 numbers
 //                                                          -> {"L": b64, "R": b64, "t60": ...}
 //   audphysPattern(inst, elevation)                        -> {"data": [4 x 72 gains], "summary": "..."}
@@ -15,6 +16,8 @@
 //   audphysStoreSave(key, text)                            -> true
 //   audphysFileWrite(path, base64, append)                 -> true   (projects and exports, in pieces)
 //   audphysFileRead(path)                                  -> the file's text
+//   audphysFileSize(path)                                  -> bytes
+//   audphysFileReadPart(path, offset, bytes)               -> base64 (imported instrument renders)
 //
 // The file dialogs (audphysFileDialog) and the window title belong to the window: see main.cpp.
 //
@@ -22,6 +25,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -60,6 +64,8 @@ std::string store_load(const std::string& req);
 std::string store_save(const std::string& req);
 std::string file_write(const std::string& req);
 std::string file_read(const std::string& req);
+std::string file_size(const std::string& req);
+std::string file_read_part(const std::string& req);
 
 // A UTF-8 path from the page as a filesystem path (wide on Windows), and back
 std::filesystem::path path_of(const std::string& utf8);
@@ -69,6 +75,19 @@ std::string utf8_of(const std::filesystem::path& p);
 // $XDG_CONFIG_HOME/audphys-studio (or ~/.config/audphys-studio) elsewhere. Overridable for tests.
 std::filesystem::path data_dir();
 void set_data_dir(const std::filesystem::path& p);
+
+// ---- Saved notes: off until keep_renders is called. render() then keeps each note it computes, sample
+// for sample, in a file under render_dir() and reads it back the next time the same note is asked for.
+// A file is used only if it was written by the same engine (`engine` names its folder: engine_id()) for exactly the same arguments (all stored in the file and compared). Notes of other builds
+// are deleted; past max_bytes the ones unused for longest go first. A file that is missing, damaged or
+// cannot be written only means that the note is rendered.
+// render_dir: %LOCALAPPDATA%\audPhys Studio\renders on Windows, $XDG_CACHE_HOME (or ~/.cache)
+// /audphys-studio/renders elsewhere; inside the data folder when that was set by set_data_dir.
+// engine_id: a hash of the engine's sources, compiler and options, made when it is built (engine_id.cmake).
+// A change to the page or the window alone leaves it the same.
+std::string engine_id();
+void keep_renders(const std::string& engine, std::uintmax_t max_bytes = 2'000'000'000);
+std::filesystem::path render_dir();
 
 // ---- A fixed set of threads taking jobs in order
 class Pool {

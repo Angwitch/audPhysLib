@@ -80,8 +80,23 @@ if(AUDPHYS_BUILD_DAW)
 		target_compile_options(daw_engine PRIVATE ${AUDPHYS_WARNINGS})
 
 		# The desktop studio's bridge (page <-> native engine) and its check, which needs no window
-		add_library(daw_bridge STATIC apps/daw/desktop/bridge.cpp)
-		target_include_directories(daw_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop)
+		# engine_id.hpp names this build of the engine, for saved notes and instrument renders
+		file(GLOB engine_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/include/audphys/*.hpp)
+		foreach(f instruments.cpp instruments.hpp studio.cpp studio.hpp tables.cpp tables.hpp)
+			list(APPEND engine_files ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/engine/${f})
+		endforeach()
+		string(REPLACE ";" "|" engine_list "${engine_files}")
+		string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
+		set(engine_options "${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} [${CMAKE_BUILD_TYPE}] ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type}}")
+		set(engine_id ${CMAKE_CURRENT_BINARY_DIR}/engine_id/engine_id.hpp)
+		set(engine_id_script ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop/engine_id.cmake)
+		file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/engine_id/options.txt CONTENT "${engine_options}")  # changes only when they do
+		add_custom_command(OUTPUT ${engine_id}
+			COMMAND ${CMAKE_COMMAND} "-DFILES=${engine_list}" "-DOPTIONS=${engine_options}" -DOUT=${engine_id} -P ${engine_id_script}
+			DEPENDS ${engine_files} ${engine_id_script} ${CMAKE_CURRENT_BINARY_DIR}/engine_id/options.txt
+			COMMENT "Naming the engine's build" VERBATIM)
+		add_library(daw_bridge STATIC apps/daw/desktop/bridge.cpp ${engine_id})
+		target_include_directories(daw_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/daw/desktop PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/engine_id)
 		target_link_libraries(daw_bridge PUBLIC daw_engine)
 		target_compile_options(daw_bridge PRIVATE ${AUDPHYS_WARNINGS})
 		add_executable(daw_bridge_check apps/daw/desktop/bridge_check.cpp)

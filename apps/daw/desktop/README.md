@@ -15,6 +15,7 @@ main.cpp           the window (webview library: WebView2 on Windows, WebKitGTK o
 bridge.hpp/.cpp    what the page calls: render, room, pattern, catalogue, storage, file read/write; JSON in,
                    base64 audio out; the thread pool
 bridge_check.cpp   checks the bridge without a window (builds everywhere, no webview needed)
+engine_id.cmake    names the engine's build, for saved notes and instrument renders
 embed.cmake        inlines ../web/index.html, daw.css and daw.js into one page, as a C++ byte array
 ```
 
@@ -87,4 +88,6 @@ program renders it on its thread pool with `daw::render` and replies with the sa
 browser the same pool sends the notes to WebAssembly workers instead. The instruments' caches (tunings,
 designs) are shared by all threads and locked (`Cache` in `../engine/instruments.cpp`);
 `daw_bridge_check` renders a mix of instruments on eight threads at once and requires every sample to
-equal rendering them one at a time.
+equal rendering them one at a time. Finished notes are kept on
+disk and read back the next time (`keep_renders` in `bridge.hpp`; "Saved notes" in ../README.md); the
+self-test does not use them.
